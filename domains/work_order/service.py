@@ -52,3 +52,17 @@ def archive_order(db: Session, order_id: int):
     db.commit()
     db.refresh(order)
     return order
+
+
+# ==================== 删除工单逻辑 ====================
+def delete_order(db: Session, order_id: int):
+    """根据 ID 删除工单"""
+    # 先查一下工单存不存在
+    order = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="工单不存在，无法删除")
+
+    # 执行删除并提交
+    db.delete(order)
+    db.commit()
+    return True
