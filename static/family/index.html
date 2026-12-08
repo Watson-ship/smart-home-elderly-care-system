@@ -10,7 +10,7 @@
 
 <!-- ============ 登录 ============ -->
 <div id="loginMask" class="login-mask">
-    <div class="login-card">
+    <div class="login-card" id="loginCard">
         <h2>家属端登录</h2>
         <p class="sub">居家老人监测系统 · Person B</p>
         <label class="field">账号
@@ -21,6 +21,25 @@
         </label>
         <button class="btn primary" id="loginBtn">登录</button>
         <div class="err" id="loginErr"></div>
+        <p class="sub" style="margin-top:16px">
+            还没有家属账号？<a href="javascript:void(0)" id="toRegister">立即注册</a>
+        </p>
+    </div>
+
+    <div class="login-card hidden" id="registerCard">
+        <h2>注册家属账号</h2>
+        <p class="sub">只需设置家属自己的登录账号和密码</p>
+        <label class="field">登录账号
+            <input id="regUsername" type="text" placeholder="2~50 位，如 fam_li">
+        </label>
+        <label class="field">登录密码
+            <input id="regPassword" type="password" placeholder="6~64 位">
+        </label>
+        <button class="btn primary" id="registerBtn">注册</button>
+        <div class="err" id="registerErr"></div>
+        <p class="sub" style="margin-top:16px">
+            已有账号？<a href="javascript:void(0)" id="toLogin">返回登录</a>
+        </p>
     </div>
 </div>
 

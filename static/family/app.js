@@ -154,6 +154,37 @@
         }
     }
 
+    async function doRegister() {
+        const username = $("#regUsername").value.trim();
+        const password = $("#regPassword").value;
+        const err = $("#registerErr");
+        err.textContent = "";
+
+        if (username.length < 2) { err.textContent = "登录账号至少 2 位"; return; }
+        if (password.length < 6) { err.textContent = "密码至少 6 位"; return; }
+
+        $("#registerBtn").disabled = true;
+        try {
+            await api("/api/auth/register", {
+                method: "POST",
+                body: { username, password, role: "family" },
+            });
+
+            toast("注册成功，请用新账号登录");
+            $("#loginUsername").value = username;
+            $("#loginPassword").value = "";
+            $("#loginErr").textContent = "";
+            $("#registerCard").classList.add("hidden");
+            $("#loginCard").classList.remove("hidden");
+            $("#regUsername").value = "";
+            $("#regPassword").value = "";
+        } catch (e) {
+            err.textContent = e.message;
+        } finally {
+            $("#registerBtn").disabled = false;
+        }
+    }
+
     function logout(expired) {
         state.token = "";
         state.user = null;
@@ -196,9 +227,13 @@
 
     /* ---------------- 实时视频 ---------------- */
 
-    function refreshFrame() {
+    function refreshFrame(silent) {
         const sn = $("#videoSn").value.trim();
-        if (!sn) { toast("请先选择摄像头（没有的话先去绑定管理）", true); stopVideo(); return; }
+        if (!sn) {
+            if (!silent) toast("请先选择摄像头（没有的话先去绑定管理）", true);
+            stopVideo();
+            return;
+        }
         const img = $("#videoImg");
         // 真正的实时画面: MJPEG 长连接(推流端每 2 秒一帧), img 会自己持续刷新
         img.src = `/api/device/live/${encodeURIComponent(sn)}?t=${Date.now()}`;
@@ -261,6 +296,8 @@
             $("#videoStatus").innerHTML = '<span class="status-dot online"></span>在线 · 画面已更新 ' + new Date().toLocaleTimeString();
         });
         img.addEventListener("error", () => {
+            // 退出登录/切走页面时清空 src 也会触发 error, 这里不能弹提示也不能排重连
+            if (!state.token) return;
             img.classList.add("hidden");
             $("#videoPlaceholder").classList.remove("hidden");
             $("#videoPlaceholder").textContent = "暂无画面（推流端未启动或设备不在线，5 秒后自动重试）";
@@ -268,7 +305,8 @@
             // 断流后 5 秒自动重连(MJPEG 没有定时器, 靠这里重试)
             clearTimeout(state.retryTimer);
             state.retryTimer = setTimeout(() => {
-                if (!$("#tab-video").classList.contains("hidden")) refreshFrame();
+                if (!state.token) return;
+                if (!$("#tab-video").classList.contains("hidden")) refreshFrame(true);
             }, 5000);
         });
     }
@@ -786,6 +824,16 @@
 
     function boot() {
         $("#loginBtn").addEventListener("click", doLogin);
+        $("#registerBtn").addEventListener("click", doRegister);
+        $("#toRegister").addEventListener("click", () => {
+            $("#loginCard").classList.add("hidden");
+            $("#registerCard").classList.remove("hidden");
+            $("#registerErr").textContent = "";
+        });
+        $("#toLogin").addEventListener("click", () => {
+            $("#registerCard").classList.add("hidden");
+            $("#loginCard").classList.remove("hidden");
+        });
         $("#loginPassword").addEventListener("keydown", (ev) => { if (ev.key === "Enter") doLogin(); });
         $("#logoutBtn").addEventListener("click", () => logout(false));
 

@@ -6,14 +6,23 @@ db/seed.py 的演示账号用的是 werkzeug generate_password_hash 生成的 sc
 和本项目新注册账号用的 bcrypt 格式不一样，所以 verify_password 两种都要认，
 否则种子账号(admin/123456)会登不进去。
 """
-from passlib.context import CryptContext
+import bcrypt
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+_BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+
+
+def _to_bytes(raw_pwd: str) -> bytes:
+    """bcrypt 只处理前 72 字节, 超出部分按官方建议截断。"""
+    return raw_pwd.encode("utf-8")[:72]
 
 
 def hash_password(raw_pwd: str) -> str:
-    """对明文密码做bcrypt哈希加密"""
-    return pwd_context.hash(raw_pwd)
+    """对明文密码做 bcrypt 哈希加密。
+
+    不走 passlib: 它 1.7.4 与 bcrypt>=4.1 不兼容(读不到 __about__),
+    初始化后端时会拿超长测试密码调用 bcrypt, 直接抛 ValueError 导致注册接口 400。
+    """
+    return bcrypt.hashpw(_to_bytes(raw_pwd), bcrypt.gensalt()).decode()
 
 
 def _verify_werkzeug_scrypt(raw_pwd: str, hashed_pwd: str) -> bool:
@@ -54,7 +63,9 @@ def verify_password(raw_pwd: str, hashed_pwd: str) -> bool:
         return False
     if hashed_pwd.startswith("scrypt:"):
         return _verify_werkzeug_scrypt(raw_pwd, hashed_pwd)
-    try:
-        return pwd_context.verify(raw_pwd, hashed_pwd)
-    except (ValueError, TypeError):
-        return False
+    if hashed_pwd.startswith(_BCRYPT_PREFIXES):
+        try:
+            return bcrypt.checkpw(_to_bytes(raw_pwd), hashed_pwd.encode())
+        except (ValueError, TypeError):
+            return False
+    return False
