@@ -4,10 +4,14 @@
 
     const TOKEN_KEY = "family_token";
     const USER_KEY = "family_user";
+    const ELDER_KEY = "family_elder";              // 已通过账号密码验证的老人
+    const ELDER_TOKEN_KEY = "family_elder_token";  // 老人账号的 token, 用于设备接口
 
     const state = {
         token: localStorage.getItem(TOKEN_KEY) || "",
         user: JSON.parse(localStorage.getItem(USER_KEY) || "null"),
+        elder: JSON.parse(localStorage.getItem(ELDER_KEY) || "null"),
+        elderToken: localStorage.getItem(ELDER_TOKEN_KEY) || "",
         videoTimer: null,
         alertPage: 1,
         alertPages: 1,
@@ -28,6 +32,38 @@
         box.className = "toast show" + (isError ? " error" : "");
         clearTimeout(toast._t);
         toast._t = setTimeout(() => { box.className = "toast"; }, 2200);
+    }
+
+    /* 页面内确认/输入弹窗: 返回 null=取消, true 或输入字符串=确定。
+       不用原生 confirm/prompt, 避免内置浏览器预览里卡住/白屏。 */
+    function ask(opts) {
+        return new Promise((resolve) => {
+            const modal = $("#askModal");
+            $("#askTitle").textContent = opts.title || "提示";
+            const msg = $("#askMessage");
+            msg.textContent = opts.message || "";
+            msg.style.display = opts.message ? "block" : "none";
+
+            const wrap = $("#askInputWrap");
+            wrap.classList.toggle("hidden", !opts.withInput);
+            const input = $("#askInput");
+            input.value = opts.defaultValue || "";
+            $("#askOk").textContent = opts.confirmText || "确定";
+
+            const close = (val) => {
+                modal.classList.remove("show");
+                $("#askOk").onclick = null;
+                $("#askCancel").onclick = null;
+                input.onkeydown = null;
+                resolve(val);
+            };
+            $("#askOk").onclick = () => close(opts.withInput ? input.value.trim() : true);
+            $("#askCancel").onclick = () => close(null);
+            input.onkeydown = (ev) => { if (ev.key === "Enter") $("#askOk").click(); };
+
+            modal.classList.add("show");
+            if (opts.withInput) setTimeout(() => input.focus(), 30);
+        });
     }
 
     async function api(path, options) {
@@ -53,6 +89,33 @@
             throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
         }
         return body ? body.data : null;
+    }
+
+    /* 设备类接口统一走这里: 已用老人账号验证过就用老人的 token(设备列表按该老人过滤),
+       否则退回当前登录账号的 token。 */
+    function deviceApi(path, options) {
+        const token = state.elderToken || state.token;
+        const opts = Object.assign({}, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        if (token) headers["Authorization"] = "Bearer " + token;
+        if (opts.body && typeof opts.body !== "string") {
+            headers["Content-Type"] = "application/json";
+            opts.body = JSON.stringify(opts.body);
+        }
+        opts.headers = headers;
+
+        return fetch(path, opts).then(async (res) => {
+            let body = null;
+            try { body = await res.json(); } catch (e) { /* ignore */ }
+            if (res.status === 401) {
+                throw new Error("老人账号登录已过期，请重新验证");
+            }
+            if (!res.ok || (body && body.code !== 0)) {
+                const msg = (body && (body.msg || body.detail)) || ("请求失败 HTTP " + res.status);
+                throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+            }
+            return body ? body.data : null;
+        });
     }
 
     function fmtTime(v) {
@@ -94,8 +157,12 @@
     function logout(expired) {
         state.token = "";
         state.user = null;
+        state.elder = null;
+        state.elderToken = "";
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(USER_KEY);
+        localStorage.removeItem(ELDER_KEY);
+        localStorage.removeItem(ELDER_TOKEN_KEY);
         stopVideo();
         $("#app").classList.add("hidden");
         $("#loginMask").style.display = "flex";
@@ -124,7 +191,7 @@
         if (name === "video") loadVideoDevices();
         if (name === "alert") loadAlerts(1);
         if (name === "medicine") { loadPlans(1); loadStats(); searchRecords(1); }
-        if (name === "bind") { loadElders(); loadDevices(); }
+        if (name === "bind") { renderElderBind(); loadDevices(); }
     }
 
     /* ---------------- 实时视频 ---------------- */
@@ -159,7 +226,7 @@
         const sel = $("#videoSn");
         if (!sel) return;
         try {
-            const data = await api("/api/device/list?bound=true");
+            const data = await deviceApi("/api/device/list?bound=true");
             const items = Array.isArray(data) ? data : [];
             const saved = localStorage.getItem("family_video_sn") || sel.value;
 
@@ -405,7 +472,8 @@
     }
 
     async function deletePlan(id) {
-        if (!confirm(`确定删除用药计划 ${id} 吗？该计划下的服药记录也会一起删除。`)) return;
+        const ok = await ask({ title: "删除确认", message: `确定删除用药计划 ${id} 吗？该计划下的服药记录也会一起删除。`, confirmText: "删除" });
+        if (!ok) return;
         try {
             await api(`/api/medicine/plans/${id}`, { method: "DELETE" });
             toast("已删除");
@@ -507,34 +575,117 @@
 
     /* ---------------- 绑定管理 ---------------- */
 
-    async function loadElders() {
-        const sel = $("#bindElder");
-        sel.innerHTML = '<option value="">加载中...</option>';
-        try {
-            const data = await api("/api/elder?page=1&size=100");
-            if (!data.items.length) {
-                sel.innerHTML = '<option value="">暂无老人档案</option>';
-                return;
-            }
-            sel.innerHTML = data.items
-                .map((e) => `<option value="${e.id}">${e.id} - ${e.elder_name}${e.address ? "（" + e.address + "）" : ""}</option>`)
-                .join("");
-        } catch (e) {
-            sel.innerHTML = `<option value="">加载失败：${e.message}</option>`;
+    async function loadElderInfo(boundItems) {
+        const box = $("#bindElderInfo");
+        if (!box) return;
+        if (!state.elder) {
+            box.textContent = "未绑定（请先在上方验证老人账号）";
+            return;
+        }
+        let name = (boundItems || []).find((d) => d.elder_name)?.elder_name;
+        if (!name) {
+            try {
+                const elder = await api(`/api/elder/${state.elder.elder_id}`);
+                name = elder.elder_name;
+            } catch (e) { /* 取不到名字就只显示 ID */ }
+        }
+        box.textContent = `ID ${state.elder.elder_id}${name ? " · " + name : ""}`;
+
+        // 顶部卡片同步显示老人姓名
+        const out = $("#elderBindResult");
+        if (out) {
+            out.textContent = `已绑定老人：${state.elder.username}（ID ${state.elder.elder_id}${name ? " · " + name : ""}）`;
         }
     }
 
-    async function doBind(sn, defaultName) {
-        const elderId = Number($("#bindElder").value);
-        if (!elderId) { toast("请先选择老人", true); return; }
+    function renderElderBind() {
+        const out = $("#elderBindResult");
+        if (!out) return;
+        const bound = !!state.elder;
+        // 已绑定: 隐藏账号/密码/验证按钮, 只留「解除绑定」
+        $("#elderUsername").classList.toggle("hidden", bound);
+        $("#elderPassword").classList.toggle("hidden", bound);
+        $("#elderBindBtn").classList.toggle("hidden", bound);
+        $("#elderUnbindBtn").classList.toggle("hidden", !bound);
 
-        const input = prompt("给这台摄像头起个名字（例如：客厅 / 卧室）", defaultName || "客厅");
-        if (input === null) return;
-        const name = input.trim();
+        if (bound) {
+            out.textContent = `已绑定老人：${state.elder.username}（ID ${state.elder.elder_id}）`;
+        } else {
+            out.textContent = "当前未绑定老人，请输入老人账号密码完成绑定";
+        }
+    }
+
+    async function verifyElder() {
+        const username = $("#elderUsername").value.trim();
+        const password = $("#elderPassword").value;
+        const out = $("#elderBindResult");
+        if (!username || !password) { out.textContent = "请填写老人的账号和密码"; return; }
+
+        // 注意: 不能走 api(), 否则老人账号密码错误返回 401 会把家属账号一起退出
+        $("#elderBindBtn").disabled = true;
+        try {
+            const res = await fetch("/api/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password })
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) {
+                out.textContent = "验证失败：" + ((body && (body.msg || body.detail)) || ("HTTP " + res.status));
+                return;
+            }
+            const data = body.data;
+            if (data.role !== "elder") {
+                out.textContent = `账号 ${username} 不是老人账号（当前角色 ${data.role}）`;
+                return;
+            }
+            if (!data.elder_id) {
+                out.textContent = "该老人账号没有关联老人档案，无法绑定";
+                return;
+            }
+
+            state.elderToken = data.token;
+            state.elder = { elder_id: data.elder_id, username: username };
+            localStorage.setItem(ELDER_TOKEN_KEY, state.elderToken);
+            localStorage.setItem(ELDER_KEY, JSON.stringify(state.elder));
+
+            $("#elderPassword").value = "";
+            toast("老人账号验证通过，已绑定");
+            renderElderBind();
+            loadDevices();
+            loadVideoDevices();
+        } catch (e) {
+            out.textContent = "验证失败：" + e.message;
+        } finally {
+            $("#elderBindBtn").disabled = false;
+        }
+    }
+
+    function clearElder() {
+        state.elder = null;
+        state.elderToken = "";
+        localStorage.removeItem(ELDER_KEY);
+        localStorage.removeItem(ELDER_TOKEN_KEY);
+        renderElderBind();
+        loadDevices();
+        loadVideoDevices();
+        toast("已解除老人绑定");
+    }
+
+    async function doBind(sn, defaultName) {
+        // 必须先通过老人账号密码验证, elder_id 取验证通过的那位老人
+        const elderId = state.elder && state.elder.elder_id;
+        if (!elderId) { toast("请先在「绑定老人」里输入老人账号密码", true); return; }
+
+        const name = await ask({
+            title: "给摄像头起个名字", message: "例如：客厅 / 卧室",
+            withInput: true, defaultValue: defaultName || "客厅", confirmText: "绑定"
+        });
+        if (name === null) return;
         if (!name) { toast("名字不能为空", true); return; }
 
         try {
-            await api("/api/device/bind", {
+            await deviceApi("/api/device/bind", {
                 method: "POST",
                 body: { device_sn: sn, elder_id: elderId, device_name: name },
             });
@@ -546,12 +697,14 @@
     }
 
     async function doRename(sn, current) {
-        const input = prompt("新的名字（例如：卧室）", current || "");
-        if (input === null) return;
-        const name = input.trim();
+        const name = await ask({
+            title: "修改设备名", message: "例如：卧室",
+            withInput: true, defaultValue: current || "", confirmText: "保存"
+        });
+        if (name === null) return;
         if (!name) return;
         try {
-            await api("/api/device/rename", { method: "POST", body: { device_sn: sn, device_name: name } });
+            await deviceApi("/api/device/rename", { method: "POST", body: { device_sn: sn, device_name: name } });
             toast("已改名");
             loadDevices();
         } catch (e) {
@@ -567,13 +720,23 @@
         availBody.innerHTML = '<tr><td colspan="3" class="hint">加载中...</td></tr>';
         boundBody.innerHTML = '<tr><td colspan="4" class="hint">加载中...</td></tr>';
 
+        // 必须先通过老人账号密码验证, 才能管理设备
+        if (!state.elder) {
+            const tip = "请先在上方输入老人账号密码完成绑定";
+            availBody.innerHTML = `<tr><td colspan="3" class="hint">${tip}</td></tr>`;
+            boundBody.innerHTML = `<tr><td colspan="4" class="hint">${tip}</td></tr>`;
+            loadElderInfo([]);
+            return;
+        }
+
         try {
             const [bound, available] = await Promise.all([
-                api("/api/device/list?bound=true"),
-                api("/api/device/list?bound=false"),
+                deviceApi("/api/device/list?bound=true"),
+                deviceApi("/api/device/list?bound=false"),
             ]);
             const boundItems = Array.isArray(bound) ? bound : [];
             const availItems = Array.isArray(available) ? available : [];
+            loadElderInfo(boundItems);
 
             availBody.innerHTML = availItems.length
                 ? availItems.map((d) => `
@@ -604,9 +767,14 @@
     }
 
     async function doUnbind(sn) {
-        if (!confirm("确定要解绑这台摄像头吗？\n解绑后家属看不到它的画面和告警。")) return;
+        const ok = await ask({
+            title: "解绑确认",
+            message: "解绑后家属看不到这台摄像头的画面和告警，确定吗？",
+            confirmText: "解绑"
+        });
+        if (!ok) return;
         try {
-            await api("/api/device/unbind", { method: "POST", body: { device_sn: sn } });
+            await deviceApi("/api/device/unbind", { method: "POST", body: { device_sn: sn } });
             toast("已解绑");
             loadDevices();
         } catch (e) {
@@ -628,6 +796,10 @@
         initVideo();
         initAlerts();
         initMedicine();
+        renderElderBind();
+        $("#elderBindBtn").addEventListener("click", verifyElder);
+        $("#elderPassword").addEventListener("keydown", (ev) => { if (ev.key === "Enter") verifyElder(); });
+        $("#elderUnbindBtn").addEventListener("click", clearElder);
         $("#availableList").addEventListener("click", (ev) => {
             const btn = ev.target.closest("[data-bind]");
             if (btn) doBind(btn.dataset.bind, btn.dataset.name);

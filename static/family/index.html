@@ -177,16 +177,28 @@
             <!-- ---------- 绑定管理 ---------- -->
             <section id="tab-bind" class="hidden">
                 <div class="card">
-                    <h2>绑定管理</h2>
-                    <p class="hint" style="margin-bottom:14px">
-                        摄像头启动后会自动出现在下面的「待绑定设备」里。
-                        选好老人、点「绑定」并起个名字（客厅 / 卧室）即可，不用记任何编号。
+                    <h2>绑定老人</h2>
+                    <p class="hint" style="margin-bottom:12px">
+                        输入老人的登录账号和密码，验证通过后才能为该老人绑定摄像头。
                     </p>
-                    <div class="row">
-                        <label class="field" style="flex:1;min-width:240px">绑定到老人
-                            <select id="bindElder"></select>
-                        </label>
+                    <div class="row" style="margin-bottom:10px">
+                        <input id="elderUsername" placeholder="老人账号，如 elder_zhang" style="flex:1;min-width:200px">
+                        <input id="elderPassword" type="password" placeholder="老人密码" style="flex:1;min-width:160px">
+                        <button class="btn primary" id="elderBindBtn">验证并绑定</button>
+                        <button class="btn hidden" id="elderUnbindBtn">解除绑定</button>
                     </div>
+                    <div class="hint" id="elderBindResult">当前未绑定老人，请输入老人账号密码完成绑定</div>
+                </div>
+
+                <div class="card">
+                    <h2>设备绑定</h2>
+                    <p class="hint" style="margin-bottom:14px">
+                        摄像头启动后会自动出现在下面的「待绑定设备」里，点「绑定」并起个名字（客厅 / 卧室）即可。
+                    </p>
+                    <p class="hint" style="margin:0 0 18px">
+                        当前绑定老人：<b id="bindElderInfo">未绑定</b>
+                        　（只能给这位老人绑定摄像头）
+                    </p>
 
                     <h3 style="font-size:16px;margin:24px 0 10px">待绑定设备</h3>
                     <table>
@@ -260,6 +272,21 @@
 </div>
 
 <div class="toast" id="toast"></div>
+
+<!-- ============ 通用确认/输入弹窗（替代原生 confirm/prompt） ============ -->
+<div class="mask" id="askModal">
+    <div class="modal" style="max-width:420px">
+        <h3 id="askTitle">提示</h3>
+        <p class="hint" id="askMessage" style="margin:0 0 14px"></p>
+        <label class="field hidden" id="askInputWrap">请输入
+            <input id="askInput">
+        </label>
+        <div class="modal-actions">
+            <button class="btn" id="askCancel">取消</button>
+            <button class="btn primary" id="askOk">确定</button>
+        </div>
+    </div>
+</div>
 
 <script src="app.js"></script>
 </body>
