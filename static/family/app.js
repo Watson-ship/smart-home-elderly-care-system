@@ -28,14 +28,13 @@
 
     function toast(msg, isError) {
         const box = $("#toast");
+        if (!box) return;
         box.textContent = msg;
         box.className = "toast show" + (isError ? " error" : "");
         clearTimeout(toast._t);
         toast._t = setTimeout(() => { box.className = "toast"; }, 2200);
     }
 
-    /* 页面内确认/输入弹窗: 返回 null=取消, true 或输入字符串=确定。
-       不用原生 confirm/prompt, 避免内置浏览器预览里卡住/白屏。 */
     function ask(opts) {
         return new Promise((resolve) => {
             const modal = $("#askModal");
@@ -91,8 +90,6 @@
         return body ? body.data : null;
     }
 
-    /* 设备类接口统一走这里: 已用老人账号验证过就用老人的 token(设备列表按该老人过滤),
-       否则退回当前登录账号的 token。 */
     function deviceApi(path, options) {
         const token = state.elderToken || state.token;
         const opts = Object.assign({}, options || {});
@@ -121,6 +118,14 @@
     function fmtTime(v) {
         if (!v) return "-";
         return String(v).replace("T", " ").slice(0, 19);
+    }
+
+    // 统一格式化“处置人”：优先显示姓名，否则显示ID，再否则显示未处置
+    function fmtHandler(item) {
+        if (item.handled_by_name) return item.handled_by_name;
+        if (item.handled_by != null) return "社康医生ID " + item.handled_by;
+        if (item.handler_id != null) return "社康医生ID " + item.handler_id;
+        return "未处置";
     }
 
     const ALERT_TYPE = { fall: "跌倒", static: "静止异常", sos: "一键求助" };
@@ -235,7 +240,6 @@
             return;
         }
         const img = $("#videoImg");
-        // 真正的实时画面: MJPEG 长连接(推流端每 2 秒一帧), img 会自己持续刷新
         img.src = `/api/device/live/${encodeURIComponent(sn)}?t=${Date.now()}`;
     }
 
@@ -246,7 +250,6 @@
         stopVideo();
         $("#videoStatus").innerHTML = '<span class="status-dot"></span>连接中...';
         refreshFrame();
-        // MJPEG 不需要定时器: 帧由服务端持续推送, 断开靠 stopVideo 清空 src
         state.videoTimer = null;
     }
 
@@ -254,7 +257,7 @@
         if (state.videoTimer) { clearInterval(state.videoTimer); state.videoTimer = null; }
         clearTimeout(state.retryTimer);
         const img = $("#videoImg");
-        if (img) img.src = "";   // 断开 MJPEG 连接
+        if (img) img.src = "";
     }
 
     async function loadVideoDevices() {
@@ -296,13 +299,11 @@
             $("#videoStatus").innerHTML = '<span class="status-dot online"></span>在线 · 画面已更新 ' + new Date().toLocaleTimeString();
         });
         img.addEventListener("error", () => {
-            // 退出登录/切走页面时清空 src 也会触发 error, 这里不能弹提示也不能排重连
             if (!state.token) return;
             img.classList.add("hidden");
             $("#videoPlaceholder").classList.remove("hidden");
             $("#videoPlaceholder").textContent = "暂无画面（推流端未启动或设备不在线，5 秒后自动重试）";
             $("#videoStatus").innerHTML = '<span class="status-dot offline"></span>离线 / 暂无画面';
-            // 断流后 5 秒自动重连(MJPEG 没有定时器, 靠这里重试)
             clearTimeout(state.retryTimer);
             state.retryTimer = setTimeout(() => {
                 if (!state.token) return;
@@ -334,12 +335,21 @@
                     const shot = a.screenshot_url
                         ? `<img class="thumb" src="${a.screenshot_url}" alt="截图">`
                         : '<span class="hint">无</span>';
+
+                    const handlerText = fmtHandler(a);
+                    const handleTimeText = fmtTime(a.handle_time);
+
+                    // 已处置：状态列直接附带显示处置人、处置时间
                     const badge = a.is_handled
-                        ? '<span class="badge ok">已处置</span>'
+                        ? `<span class="badge ok">已处置</span>
+                           <div class="hint" style="margin-top:4px;">处置人：${handlerText}</div>
+                           <div class="hint">处置时间：${handleTimeText}</div>`
                         : '<span class="badge warn">未处置</span>';
+
                     const handleBtn = a.is_handled
                         ? '<button class="btn small" disabled>已处置</button>'
                         : `<button class="btn small danger" data-handle="${a.id}">标记已处置</button>`;
+
                     return `<tr>
                         <td>${a.id}</td>
                         <td>${shot}</td>
@@ -373,14 +383,17 @@
                 shot.classList.add("hidden");
             }
 
+            const handlerText = fmtHandler(d);
+            const handleTimeText = fmtTime(d.handle_time);
+
             const rows = [
                 ["告警 ID", d.id],
                 ["老人", d.elder_name || ("ID " + d.elder_id)],
                 ["类型", ALERT_TYPE[d.alert_type] || d.alert_type],
                 ["发生时间", fmtTime(d.create_time)],
                 ["处置状态", d.is_handled ? "已处置" : "未处置"],
-                ["处置人", d.handled_by_name || "-"],
-                ["处置时间", fmtTime(d.handle_time)],
+                ["处置人", handlerText],
+                ["处置时间", handleTimeText],
                 ["工单号", d.order_id || "-"],
                 ["工单状态", ORDER_STATUS[d.order_status] || d.order_status || "-"]
             ];
@@ -465,7 +478,6 @@
             $("#planPrev").disabled = state.planPage <= 1;
             $("#planNext").disabled = state.planPage >= state.planPages;
 
-            // 缓存一份，编辑时回填
             state.plans = data.items;
         } catch (e) {
             body.innerHTML = `<tr><td colspan="6" class="empty">${e.message}</td></tr>`;
@@ -629,7 +641,6 @@
         }
         box.textContent = `ID ${state.elder.elder_id}${name ? " · " + name : ""}`;
 
-        // 顶部卡片同步显示老人姓名
         const out = $("#elderBindResult");
         if (out) {
             out.textContent = `已绑定老人：${state.elder.username}（ID ${state.elder.elder_id}${name ? " · " + name : ""}）`;
@@ -640,7 +651,6 @@
         const out = $("#elderBindResult");
         if (!out) return;
         const bound = !!state.elder;
-        // 已绑定: 隐藏账号/密码/验证按钮, 只留「解除绑定」
         $("#elderUsername").classList.toggle("hidden", bound);
         $("#elderPassword").classList.toggle("hidden", bound);
         $("#elderBindBtn").classList.toggle("hidden", bound);
@@ -659,7 +669,6 @@
         const out = $("#elderBindResult");
         if (!username || !password) { out.textContent = "请填写老人的账号和密码"; return; }
 
-        // 注意: 不能走 api(), 否则老人账号密码错误返回 401 会把家属账号一起退出
         $("#elderBindBtn").disabled = true;
         try {
             const res = await fetch("/api/auth/login", {
@@ -711,7 +720,6 @@
     }
 
     async function doBind(sn, defaultName) {
-        // 必须先通过老人账号密码验证, elder_id 取验证通过的那位老人
         const elderId = state.elder && state.elder.elder_id;
         if (!elderId) { toast("请先在「绑定老人」里输入老人账号密码", true); return; }
 
@@ -758,7 +766,6 @@
         availBody.innerHTML = '<tr><td colspan="3" class="hint">加载中...</td></tr>';
         boundBody.innerHTML = '<tr><td colspan="4" class="hint">加载中...</td></tr>';
 
-        // 必须先通过老人账号密码验证, 才能管理设备
         if (!state.elder) {
             const tip = "请先在上方输入老人账号密码完成绑定";
             availBody.innerHTML = `<tr><td colspan="3" class="hint">${tip}</td></tr>`;
@@ -801,7 +808,7 @@
             availBody.innerHTML = `<tr><td colspan="3" class="hint">加载失败：${e.message}</td></tr>`;
             boundBody.innerHTML = `<tr><td colspan="4" class="hint">加载失败：${e.message}</td></tr>`;
         }
-        loadVideoDevices();   // 绑定/解绑后同步刷新视频页下拉框
+        loadVideoDevices();
     }
 
     async function doUnbind(sn) {

@@ -1,36 +1,57 @@
-"""工单业务逻辑。"""
-from sqlalchemy.orm import Session
-from fastapi import HTTPException
-from models.work_order import WorkOrder
-from models.alert import Alert  # 需要联动修改 Alert 的状态
-from domains.work_order.schema import AssignReq, HandleReq
 from datetime import datetime
 
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
-def get_order_list(db: Session, status: str = None):
+from models import Alert, WorkOrder
+
+
+def get_order_list(db: Session, status: str | None = None):
     query = db.query(WorkOrder)
     if status:
         query = query.filter(WorkOrder.order_status == status)
-    return query.all()
+    return query.order_by(WorkOrder.id.desc()).all()
 
 
-def assign_order(db: Session, order_id: int, data: AssignReq):
+def assign_order(db: Session, order_id: int, handler_id: int):
     order = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
     if not order:
-        raise HTTPException(404, "工单不存在")
-    order.handler_id = data.handler_id
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    order.handler_id = handler_id
     order.order_status = "processing"
-    order.assign_time = datetime.now()
+    if hasattr(order, "assign_time"):
+        order.assign_time = datetime.now()
+
     db.commit()
     db.refresh(order)
     return order
 
 
-def handle_order(db: Session, order_id: int, data: HandleReq):
+def handle_order(db: Session, order_id: int, handle_content: str,
+                 handler_id: int | None = None,
+                 handle_time: datetime | None = None):
     order = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
     if not order:
-        raise HTTPException(404, "工单不存在")
-    order.handle_content = data.handle_content
+        raise HTTPException(status_code=404, detail="工单不存在")
+
+    if handler_id is not None:
+        order.handler_id = handler_id
+
+    order.handle_content = handle_content
+
+    use_time = handle_time or datetime.now()
+
+    # 同步处置人、处置时间到关联告警，家属端才能显示
+    if order.alert_id:
+        alert = db.query(Alert).filter(Alert.id == order.alert_id).first()
+        if alert:
+            if handler_id is not None:
+                alert.handled_by = handler_id
+            elif order.handler_id is not None:
+                alert.handled_by = order.handler_id
+            alert.handle_time = use_time
+
     db.commit()
     db.refresh(order)
     return order
@@ -39,30 +60,35 @@ def handle_order(db: Session, order_id: int, data: HandleReq):
 def archive_order(db: Session, order_id: int):
     order = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
     if not order:
-        raise HTTPException(404, "工单不存在")
-    order.order_status = "archived"
-    order.archive_time = datetime.now()
+        raise HTTPException(status_code=404, detail="工单不存在")
 
-    # 逻辑要点：归档时，把关联的 alert 状态也改了
+    now = datetime.now()
+    order.order_status = "archived"
+    if hasattr(order, "archive_time"):
+        order.archive_time = now
+
     if order.alert_id:
         alert = db.query(Alert).filter(Alert.id == order.alert_id).first()
         if alert:
-            alert.is_handled = 1  # 1表示已处置
+            alert.is_handled = 1
+
+            if order.handler_id is not None:
+                alert.handled_by = order.handler_id
+
+            # 不覆盖社康端手动编辑的处置时间
+            if alert.handle_time is None:
+                alert.handle_time = now
 
     db.commit()
     db.refresh(order)
     return order
 
 
-# ==================== 删除工单逻辑 ====================
 def delete_order(db: Session, order_id: int):
-    """根据 ID 删除工单"""
-    # 先查一下工单存不存在
     order = db.query(WorkOrder).filter(WorkOrder.id == order_id).first()
     if not order:
-        raise HTTPException(status_code=404, detail="工单不存在，无法删除")
+        raise HTTPException(status_code=404, detail="工单不存在")
 
-    # 执行删除并提交
     db.delete(order)
     db.commit()
     return True
