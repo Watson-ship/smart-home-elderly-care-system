@@ -254,14 +254,28 @@ function localDateStr(d = new Date()) {
   return `${y}-${m}-${day}`;
 }
 
+/* 隔天(two_day)计划今天是否跳过。
+ * 必须和后端 infrastructure/scheduler/task.py 的判断保持一致(一年第几天的奇偶)。
+ * 不能用 getDate()%2: 大月 31(奇) 连着下月 1(奇) 会连跳两天。
+ * JS 的 UTC 天数 + 719163 = Python 的 date.toordinal()。
+ */
+function twoDaySkipToday() {
+  const d = new Date();
+  const utcDays = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+  return (utcDays + 719163) % 2 === 1;
+}
+
 /* 提醒间隔（秒）, 下标 = 第几次提醒:
  *   [0] 第1次 -> 到点立刻
- *   [1] 第2次 -> 距第1次提醒 5 分钟
- *   [2] 第3次 -> 距第2次提醒 5 分钟
+ *   [1] 第2次 -> 距第1次提醒 2 分钟
+ *   [2] 第3次 -> 距第2次提醒 2 分钟
+ * 闹钟式: 每次提醒响约 1 分钟(6 轮蜂鸣+语音), 两次之间安静 1 分钟, 不逼着老人马上确认;
+ * 3 遍响完仍没人点"已吃药"就自动关弹窗, 由后端补记"未服"
+ * (见 config/settings.py 的 MEDICINE_UNTAKEN_GRACE_MINUTES)。
  * ⚠ 间隔是"距上一次提醒"的时长, 不是"距计划时刻"的绝对偏移。
  *   否则计划时间一过, 后面几次会全部判定为已到期, 15 秒内连放完。
  */
-const REMINDER_GAPS = [0, 5 * 60, 5 * 60];
+const REMINDER_GAPS = [0, 2 * 60, 2 * 60];
 
 /* 检查某个计划到点没，如果到了且最近没提醒过，触发提醒
  * 返回 "shouldTrigger" 或 null
@@ -408,8 +422,8 @@ function showMedicineReminder(plan, reminderInfo, callbacks) {
     popCount.textContent = "";
   }
 
-  // 触发音效和语音。⚠ 每次触发只播一遍, 不再用 setInterval 每 3 秒重复
-  //   (重复播报就是之前"关掉还一直出现"的来源; 下一次提醒由 5 分钟间隔控制)
+  // 触发音效和语音。闹钟式: 一轮蜂鸣+语音约 8 秒, 每 10 秒一轮, 共 6 轮(约 1 分钟)后安静,
+  // 不逼着老人马上确认; 点"已吃药"或关弹窗立即静音(cleanup 会 alarmOff), 不会"关掉还一直响"
   function cleanup(removePopup = false) {
     alarmOff();
     try { beep().stop(); } catch {}
@@ -418,12 +432,27 @@ function showMedicineReminder(plan, reminderInfo, callbacks) {
   cleanup();
   const maxBeeps = isLast ? 5 : 3;
 
-  beepSequence(maxBeeps, 0.35);
-  speak(isLast
-    ? `紧急！请立即吃${plan.medicine_name}！剂量${plan.dosage || ''}！`
-    : `嘀嘀嘀，该吃药啦！请吃${plan.medicine_name}，剂量${plan.dosage || ''}`);
+  function ringRound() {
+    beepSequence(maxBeeps, 0.35);
+    speak(isLast
+      ? `紧急！请立即吃${plan.medicine_name}！剂量${plan.dosage || ''}！`
+      : `嘀嘀嘀，该吃药啦！请吃${plan.medicine_name}，剂量${plan.dosage || ''}`);
+  }
+  let rounds = 0;
+  ringRound();
+  rounds += 1;
+  _alarmInterval = setInterval(() => {
+    if (rounds >= 6) { alarmOff(); return; }  // 响满 1 分钟就停, 安静等下一次提醒
+    rounds += 1;
+    ringRound();
+  }, 10 * 1000);
 
   popup._cleanup = () => cleanup(true);
+
+  // 3 遍响完仍没人点 -> 最后一遍响完约半分钟后自动关弹窗, 别把页面(尤其 SOS)一直挡着;
+  // "未服"由后端定时任务补记, 之后老人仍可去吃药卡片点"已吃药"补登记(未服会升级成已服)
+  if (popup._autoCloseTimer) clearTimeout(popup._autoCloseTimer);
+  popup._autoCloseTimer = isLast ? setTimeout(() => cleanup(true), 90 * 1000) : null;
 
   return {
     close: () => cleanup(true),
@@ -448,23 +477,22 @@ function registerMedicineReminder(opts) {
 
     const todayStr = localDateStr();
 
+    // 今天的服药记录一次拉全(接口返回分页对象, 真正的列表在 .items 里)
+    let records = [];
+    try {
+      const page = await api(`/api/medicine/record?start_date=${todayStr}&end_date=${todayStr}&size=100`);
+      records = (page && page.items) || [];
+    } catch { records = []; }
+
     for (const plan of plans) {
-      if (plan.cycle === "two_day") {
-        const today = new Date();
-        if (today.getDate() % 2 === 1) continue;  // 隔天跳过一次
-      }
+      if (plan.cycle === "two_day" && twoDaySkipToday()) continue;  // 隔天跳过一次
 
       // 今天已经确认过的就不再提醒（后端 + 本地双保险, 防止网络失败死循环）
-      let confirmedToday = false;
-      try {
-        const records = (await api("/api/medicine/record")) || [];
-        // 后端字段: remind_date(YYYY-MM-DD) + take_result("taken"/"untaken")
-        confirmedToday = records.some(r =>
-          r.plan_id === plan.id &&
-          String(r.remind_date || "").slice(0, 10) === todayStr &&
-          r.take_result === "taken"
-        );
-      } catch {}
+      let confirmedToday = records.some(r =>
+        r.plan_id === plan.id &&
+        String(r.remind_date || "").slice(0, 10) === todayStr &&
+        r.take_result === "taken"
+      );
       if (!confirmedToday) {
         const localMap = loadConfirmedToday();
         // 只看今天的记录, 跨天自动过期

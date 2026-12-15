@@ -58,6 +58,12 @@
     <div class="title">💊 吃药提醒</div>
     <div class="main" id="medMain">—</div>
     <div class="sub2" id="medSub">正在加载…</div>
+    <!-- 弹窗 3 遍响完自动关掉后, 从这里补登记"已吃药"(后端会把自动记的"未服"升级成"已服") -->
+    <button id="medTakenBtn" onclick="confirmMedicine()"
+            style="margin-top:16px;width:100%;padding:16px;font-size:22px;font-weight:700;
+                   color:#fff;background:#16a34a;border:none;border-radius:14px">
+      ✓ 我已吃药
+    </button>
   </div>
 
   <!-- 底部：帮助文字 + 测试按钮（开发演示用） -->
@@ -175,16 +181,18 @@ async function loadPlans() {
     const todayStr = localDateStr();
     const now = new Date();
     const curMin = now.getHours() * 60 + now.getMinutes();
-    const records = await api("/api/medicine/record").catch(() => []);
+    // 接口返回的是分页对象, 真正的列表在 .items 里(直接 .filter 会抛错, 卡片永远不显示)
+    const recordPage = await api(`/api/medicine/record?start_date=${todayStr}&end_date=${todayStr}&size=100`).catch(() => null);
+    const records = (recordPage && recordPage.items) || [];
     // 后端字段: remind_date(YYYY-MM-DD) + take_result("taken"/"untaken")
-    const takenIds = new Set((records || [])
+    const takenIds = new Set(records
       .filter(r => String(r.remind_date || "").slice(0,10) === todayStr && r.take_result === "taken")
       .map(r => r.plan_id));
     const localMap = loadConfirmedToday();
     if (localMap._date === todayStr) Object.keys(localMap).filter(k=>k!=='_date').forEach(id=>takenIds.add(Number(id)));
 
     const sorted = all.filter(p => !takenIds.has(p.id))
-      .filter(p => p.cycle !== "two_day" || now.getDate() % 2 === 0)
+      .filter(p => p.cycle !== "two_day" || !twoDaySkipToday())
       .sort((a,b) => String(a.take_time).localeCompare(String(b.take_time)));
     if (!sorted.length) { $("medCard").style.display = "none"; return; }
 
@@ -197,7 +205,33 @@ async function loadPlans() {
     $("medCard").style.display = "block";
     $("medMain").textContent = `${next.medicine_name}  ${tStr}`;
     $("medSub").textContent = `剂量：${next.dosage || '—'}`;
+    window._medNextId = next.id;   // "我已吃药"按钮确认的就是这张卡片上的计划
   } catch {}
+}
+
+/* ==================== 吃药补登记 ==================== */
+async function confirmMedicine() {
+  const id = window._medNextId;
+  if (!id) return;
+  try {
+    await api("/api/medicine/record", {
+      method: "POST",
+      body: JSON.stringify({ plan_id: id, take_result: "taken" }),
+    });
+  } catch (e) {
+    // 后端把自动补记的"未服"升级成"已服"; 今天本来就点过则提示已记录
+    if (!String(e.message || "").includes("已确认")) {
+      speak("记录失败，请再点一次");
+      return;
+    }
+  }
+  const localMap = loadConfirmedToday();
+  localMap._date = localDateStr();
+  localMap[id] = true;
+  saveConfirmedToday(localMap);
+  markReminderConfirmed(id);
+  speak("好的，已记录您吃过了");
+  loadPlans();
 }
 
 /* ==================== 退出登录 ==================== */
