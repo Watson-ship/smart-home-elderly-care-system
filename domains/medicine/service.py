@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -167,35 +167,57 @@ def delete_medicine_plan(db: Session, plan_id: int, elder_id: int):
 
 
 def create_medicine_record(db: Session, record_in: MedicineRecordCreate, elder_id: int):
-    """老人确认服药：插 medicine_record（plan_id + 今天 + taken/untaken）"""
+    """老人确认服药：插 medicine_record（plan_id + 今天 + taken/untaken）
+
+    已有一条"未服"记录时允许补确认为"已服"(升级而不是报错):
+    定时任务会在超时未确认时自动补记 untaken(infrastructure/scheduler/task.py),
+    老人晚点才吃药再点"已吃药"不应该被"今天已确认过"挡住。
+    """
     plan = db.query(MedicinePlan).filter(MedicinePlan.id == record_in.plan_id).first()
     if not plan:
         raise HTTPException(status_code=404, detail="用药计划不存在")
     if plan.elder_id != elder_id:
         raise HTTPException(status_code=403, detail="无权限操作该计划")
 
-    db_record = MedicineRecord(
-        plan_id=record_in.plan_id,
-        elder_id=elder_id,
-        remind_date=date.today(),
-        take_result=record_in.take_result
+    today = date.today()
+    existing = (
+        db.query(MedicineRecord)
+        .filter(MedicineRecord.plan_id == record_in.plan_id)
+        .filter(MedicineRecord.remind_date == today)
+        .first()
     )
-    db.add(db_record)
-    try:
-        db.commit()
-    except IntegrityError:
-        # 唯一索引 uk_plan_date 挡住重复确认
-        db.rollback()
-        raise HTTPException(status_code=400, detail="今天已确认过该服药计划")
-    db.refresh(db_record)
+    if existing is not None:
+        if existing.take_result == "untaken" and record_in.take_result == "taken":
+            existing.take_result = "taken"
+            existing.record_time = datetime.now()
+            db.commit()
+            db.refresh(existing)
+            item = existing
+        else:
+            raise HTTPException(status_code=400, detail="今天已确认过该服药计划")
+    else:
+        item = MedicineRecord(
+            plan_id=record_in.plan_id,
+            elder_id=elder_id,
+            remind_date=today,
+            take_result=record_in.take_result
+        )
+        db.add(item)
+        try:
+            db.commit()
+        except IntegrityError:
+            # 唯一索引 uk_plan_date 挡住重复确认
+            db.rollback()
+            raise HTTPException(status_code=400, detail="今天已确认过该服药计划")
+        db.refresh(item)
 
     d = {
-        "id": db_record.id,
-        "plan_id": db_record.plan_id,
-        "elder_id": db_record.elder_id,
-        "remind_date": db_record.remind_date.strftime("%Y-%m-%d") if db_record.remind_date else None,
-        "take_result": db_record.take_result,
-        "record_time": db_record.record_time.strftime("%Y-%m-%d %H:%M:%S") if db_record.record_time else None
+        "id": item.id,
+        "plan_id": item.plan_id,
+        "elder_id": item.elder_id,
+        "remind_date": item.remind_date.strftime("%Y-%m-%d") if item.remind_date else None,
+        "take_result": item.take_result,
+        "record_time": item.record_time.strftime("%Y-%m-%d %H:%M:%S") if item.record_time else None
     }
     return MedicineRecordSchema(**d)
 

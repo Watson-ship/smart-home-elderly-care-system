@@ -4,7 +4,7 @@ Owner: Person A (阶段 2 的两个定时任务 + 阶段 3 的媒体清理)
 
 暴露四个函数:
     sweep_offline_devices(timeout_seconds=120)  心跳超时 -> status='offline', 返回受影响台数
-    scan_medicine_reminders(window_minutes=1)   到点的启用计划 -> 推送提醒, 返回推送条数
+    scan_medicine_reminders()                   到点的启用计划 -> 推送提醒, 超时未确认补记"未服"
     cleanup_media(stream_days, video_days)      删除过期的跌倒截图/录像, 返回清理统计
     start_scheduler() / shutdown_scheduler()    在 main.py lifespan 里启动/关闭 APScheduler
 
@@ -13,9 +13,11 @@ Owner: Person A (阶段 2 的两个定时任务 + 阶段 3 的媒体清理)
        复用 Web 线程的 Session 会踩"session 已被别的线程使用"的坑。
     2. 任务里捕获所有异常: 一次数据库抖动不能让整个调度器停摆。
     3. 服药提醒按 (plan_id, 日期, 时分) 去重: 调度器每 60 秒跑一次,
-       取时间范围是"最近 N 分钟", 不去重就会对同一剂药重复推送。
-    4. 只提醒"启用(status=1)"的计划, 且当天已经确认过服药(medicine_record)的不再提醒;
+       不去重就会对同一剂药重复推送。
+    4. 只提醒"启用(status=1)"的计划, 且当天已有 medicine_record 的不再提醒;
        cycle='two_day'(隔天) 的计划按日期奇偶跳过一次。
+       服药时间过了 MEDICINE_UNTAKEN_GRACE_MINUTES 分钟还没人确认时,
+       自动补记一条 take_result='untaken' 的服药记录 —— 漏服也要有据可查。
     5. 媒体清理只删文件, 保留 alert / work_order 这些业务记录(历史要能查),
        但会把指向已删文件的 alert.screenshot_path 置空, 前端就不会显示裂图。
 """
@@ -91,35 +93,26 @@ def _should_skip_by_cycle(plan: MedicinePlan, today: date) -> bool:
     return today.toordinal() % 2 == 1
 
 
-def _minute_of_day(t: time) -> int:
-    """把 time 折成"当天第几分钟"(0~1439), 忽略秒和微秒。"""
-    return t.hour * 60 + t.minute
-
-
-def _in_window(take: time, now: datetime, window_minutes: int) -> bool:
-    """take_time 是否落在 [now - window_minutes, now] 这个分钟区间内。
-
-    服药计划的时间只精确到分钟(前端填的就是 HH:MM), 所以这里按分钟比较:
-    直接比 time 对象会因为秒/微秒截断出现"take_time 比 now 大 1 秒就不匹配"的漏提醒。
-    """
-    now_min = now.hour * 60 + now.minute
-    take_min = _minute_of_day(take)
-    start_min = now_min - max(window_minutes, 0)
-    if start_min < 0:
-        # 窗口跨过 00:00: 接受"今天凌晨到现在"以及"昨夜 23:xx"
-        return take_min <= now_min or take_min >= 1440 + start_min
-    return start_min <= take_min <= now_min
-
-
 def scan_medicine_reminders(
     db: Session | None = None,
     now: datetime | None = None,
-    window_minutes: int = 1,
 ) -> int:
-    """扫描"到点该吃药"的计划并推送提醒, 返回推送条数。
+    """扫描"到点该吃药"的计划: 到点推送提醒, 超时未确认补记"未服"记录。
 
-    判定: status=1, take_time 落在 [now - window_minutes, now] 这个区间;
-    当天已有 medicine_record 的不推; 隔天周期当天跳过; 同一剂药只推一次。
+    返回**提醒**推送条数(补记未服时的通知不计入)。
+
+    判定(逐个检查"今天"和"昨天"两次服药机会):
+        status=1 且当天不是隔天跳过日;
+        在 [服药时间, 服药时间+宽限) 内且没有确认记录 -> 推送提醒(同一剂只推一次);
+        服药时间+宽限(MEDICINE_UNTAKEN_GRACE_MINUTES)之后仍没有任何确认记录 ->
+        补记一条 take_result='untaken' 的 medicine_record 并通知 —— 老人一直没点
+        "已吃药"时, 服药记录里也要能看到"未服", 不然漏服在系统里完全无痕。
+        任何 taken/untaken 记录都算"已处理", 不再提醒(老人晚点"已吃药"会把
+        untaken 升级成 taken, 见 domains/medicine/service.create_medicine_record)。
+
+    为什么检查昨天: 23:50 的计划要到 00:05 才过宽限期, 跨天后只看今天会永远漏记;
+    昨天的追溯也补上了"夜里停机、早上开机"的漏记场景。
+
     推送对象: 该老人绑定的所有账号(老人本人 + 家属), 社康账号(elder_id 为空)不推。
     """
     from db import session as dbs
@@ -128,10 +121,9 @@ def scan_medicine_reminders(
     if own_session:
         db = dbs.SessionLocal()
     now = now or datetime.now()
-    today = now.date()
+    grace = timedelta(minutes=settings.MEDICINE_UNTAKEN_GRACE_MINUTES)
 
     try:
-        # 允许回溯 window_minutes 分钟, 避免调度器启动瞬间错过刚过点的那一剂
         plans = db.query(MedicinePlan).filter(MedicinePlan.status == 1).all()
 
         sent = 0
@@ -141,42 +133,72 @@ def scan_medicine_reminders(
             take = plan.take_time
             if not isinstance(take, time):  # 兼容 drive 返回字符串的极端情况
                 continue
-            if not _in_window(take, now, window_minutes):
-                continue
-            if _should_skip_by_cycle(plan, today):
-                continue
 
-            # 当天已经确认服药(已服/未服都算"已处理"), 不再提醒
-            confirmed = (
-                db.query(MedicineRecord)
-                .filter(MedicineRecord.plan_id == plan.id)
-                .filter(MedicineRecord.remind_date == today)
-                .first()
-            )
-            if confirmed:
-                continue
+            receivers = db.query(User).filter(User.elder_id == plan.elder_id).all()
 
-            key = (plan.id, today.isoformat(), take.strftime("%H:%M"))
-            if key in _fired_reminders:
-                continue
+            # 每天一次服药机会, 昨天那次只可能是"跨天宽限/夜里停机"的补记
+            for day in (now.date() - timedelta(days=1), now.date()):
+                take_dt = datetime.combine(day, take)
 
-            title = "服药提醒"
-            content = f"该服用「{plan.medicine_name}」了({take.strftime('%H:%M')})"
-            receivers = (
-                db.query(User).filter(User.elder_id == plan.elder_id).all()
-            )
-            if not receivers:
-                # 没有账号可推也写一条日志, 方便核对"计划到点了但没人收"
-                notify(None, title, content + f" [elder_id={plan.elder_id} 无绑定账号]")
-                sent += 1
-            for user in receivers:
-                notify(user.id, title, content)
-                sent += 1
+                # 计划是这次服药时间之后才建的(比如晚上才加的早 8 点药), 不追溯
+                if plan.create_time and plan.create_time > take_dt:
+                    continue
+                if _should_skip_by_cycle(plan, day):
+                    continue
 
-            _fired_reminders.add(key)
+                # 当天已有记录(已服/未服都算"已处理"), 不再提醒也不补记
+                confirmed = (
+                    db.query(MedicineRecord)
+                    .filter(MedicineRecord.plan_id == plan.id)
+                    .filter(MedicineRecord.remind_date == day)
+                    .first()
+                )
+                if confirmed:
+                    continue
 
+                key = (plan.id, day.isoformat(), take.strftime("%H:%M"))
+
+                if now >= take_dt + grace:
+                    # 超时没人确认 -> 补记"未服"(上面已确认过没有记录, 幂等)
+                    db.add(MedicineRecord(
+                        plan_id=plan.id,
+                        elder_id=plan.elder_id,
+                        remind_date=day,
+                        take_result="untaken",
+                    ))
+                    content = (
+                        f"「{plan.medicine_name}」({day.strftime('%m-%d')} "
+                        f"{take.strftime('%H:%M')}) 超过 {settings.MEDICINE_UNTAKEN_GRACE_MINUTES} "
+                        f"分钟未确认服药, 已记录为未服"
+                    )
+                    if receivers:
+                        for user in receivers:
+                            notify(user.id, "服药提醒", content)
+                    else:
+                        notify(None, "服药提醒", content + f" [elder_id={plan.elder_id} 无绑定账号]")
+                    _fired_reminders.add(key)
+                    continue
+
+                # 还没到点 / 同一剂已经提醒过
+                if now < take_dt or key in _fired_reminders:
+                    continue
+
+                title = "服药提醒"
+                content = f"该服用「{plan.medicine_name}」了({take.strftime('%H:%M')})"
+                if not receivers:
+                    # 没有账号可推也写一条日志, 方便核对"计划到点了但没人收"
+                    notify(None, title, content + f" [elder_id={plan.elder_id} 无绑定账号]")
+                    sent += 1
+                for user in receivers:
+                    notify(user.id, title, content)
+                    sent += 1
+
+                _fired_reminders.add(key)
+
+        db.commit()
         return sent
     except Exception as exc:  # noqa: BLE001 定时任务不能把调度器带崩
+        db.rollback()
         print(f"[定时任务] 服药提醒扫描失败: {exc}", flush=True)
         return 0
     finally:

@@ -53,6 +53,13 @@ SOS_CANCEL_WINDOW = int(os.getenv("SOS_CANCEL_WINDOW", _local("SOS_CANCEL_WINDOW
 # ---- 定时任务 ----
 MEDICINE_CHECK_INTERVAL_MINUTES = int(os.getenv("MEDICINE_CHECK_INTERVAL_MINUTES", _local("MEDICINE_CHECK_INTERVAL_MINUTES", "1")))
 
+# 服药时间过了多少分钟还没人确认, 就自动补记一条"未服"记录(免得漏服完全无痕)。
+# 和老人端弹窗节奏对齐: 闹钟式弹 3 遍(0/2/4 分钟, 每遍响 1 分钟), 最后一遍响完约半分钟关窗,
+# 约 5 分钟仍没确认才登记未服
+MEDICINE_UNTAKEN_GRACE_MINUTES = int(
+    os.getenv("MEDICINE_UNTAKEN_GRACE_MINUTES", _local("MEDICINE_UNTAKEN_GRACE_MINUTES", "5"))
+)
+
 # ---- 设备在线 ----
 DEVICE_HEARTBEAT_TIMEOUT = int(os.getenv("DEVICE_HEARTBEAT_TIMEOUT", _local("DEVICE_HEARTBEAT_TIMEOUT", "90")))
 
