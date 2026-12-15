@@ -79,12 +79,28 @@
                         <img id="videoImg" class="hidden" alt="摄像头画面">
                         <div id="videoPlaceholder" class="placeholder">
                             在上面选择「客厅 / 卧室」等摄像头，再点「开始观看」<br>
-                            推流端每 2 秒上传一帧，这里会持续刷新
+                            推流端每 1 秒上传一帧，这里会持续刷新
                         </div>
                     </div>
                     <p class="hint" style="margin-top:10px">
                         下拉里只显示已经绑定好的摄像头；没看到的话先去「绑定管理」绑定。
                     </p>
+                </div>
+
+                <div class="card">
+                    <h2>上传视频检测</h2>
+                    <p class="hint" style="margin-bottom:12px">
+                        没有摄像头也可以验证跌倒检测：选择上面的设备，上传一段录好的视频
+                        (mp4/avi/mov/mkv，≤50MB)，后台逐帧识别，截到跌倒帧会自动生成告警（告警中心可查）。
+                    </p>
+                    <div class="row" style="align-items:center">
+                        <input type="file" id="detectFile" accept=".mp4,.avi,.mov,.mkv" style="flex:2;min-width:220px">
+                        <label class="hint" style="display:flex;align-items:center;gap:6px;white-space:nowrap;margin:0">
+                            <input type="checkbox" id="detectLoose"> 视频开头人已倒地
+                        </label>
+                        <button class="btn primary" id="detectStart">开始检测</button>
+                    </div>
+                    <div id="detectResult" class="hint" style="margin-top:12px"></div>
                 </div>
             </section>
 

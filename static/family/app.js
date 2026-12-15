@@ -284,6 +284,7 @@
             $("#videoStatus").innerHTML = '<span class="status-dot"></span>已切换，点「开始观看」';
         });
         $("#videoStart").addEventListener("click", startVideo);
+        $("#detectStart").addEventListener("click", uploadDetectVideo);
         $("#videoStop").addEventListener("click", () => {
             stopVideo();
             $("#videoStatus").innerHTML = '<span class="status-dot"></span>已停止';
@@ -309,6 +310,55 @@
                 if (!$("#tab-video").classList.contains("hidden")) refreshFrame(true);
             }, 5000);
         });
+    }
+
+    /* ---------------- 上传视频检测 ---------------- */
+
+    async function uploadDetectVideo() {
+        const sn = $("#videoSn").value.trim();
+        const input = $("#detectFile");
+        const out = $("#detectResult");
+        if (!sn) { toast("请先选择摄像头（下拉框里的设备）", true); return; }
+        if (!input.files || !input.files[0]) { toast("请先选择一个视频文件", true); return; }
+
+        const fd = new FormData();
+        fd.append("device_sn", sn);
+        fd.append("file", input.files[0]);
+        // 视频一开头人就已经倒在地上的片段, 要放宽"由站到倒"的判定要求
+        if ($("#detectLoose").checked) fd.append("require_transition", "false");
+
+        $("#detectStart").disabled = true;
+        out.textContent = "检测中… 视频越长越久，请勿关闭页面";
+        try {
+            const res = await fetch("/api/device/detect", { method: "POST", body: fd });
+            const body = await res.json().catch(() => null);
+            if (!res.ok || !body || body.code !== 0) {
+                throw new Error((body && (body.msg || body.detail)) || ("请求失败 HTTP " + res.status));
+            }
+            const d = body.data;
+            const shots = d.screenshots || [];
+            if (!shots.length) {
+                out.innerHTML = `检测完成：处理 ${d.frames_processed} 帧，<b>未检测到跌倒</b>。`
+                    + "（视频开头人就倒地的话，勾选「视频开头人已倒地」再试）";
+                return;
+            }
+            out.innerHTML = `检测完成：处理 ${d.frames_processed} 帧，发现 <b>${d.fall_events}</b> 次跌倒：`
+                + shots.map((s) => `
+                    <div style="margin-top:8px">
+                        <a href="${s.file_url}" target="_blank">
+                            <img src="${s.file_url}" style="width:140px;border-radius:8px;vertical-align:middle" alt="跌倒截图">
+                        </a>
+                        <span class="hint"> ${s.time_ms}ms · 置信度 ${s.conf}`
+                            + (s.alert_id
+                                ? ` · 已生成告警 <b>#${s.alert_id}</b>（告警中心可查）`
+                                : " · 设备未绑定老人，未生成告警")
+                        + `</span>
+                    </div>`).join("");
+        } catch (e) {
+            out.innerHTML = "检测失败：" + e.message;
+        } finally {
+            $("#detectStart").disabled = false;
+        }
     }
 
     /* ---------------- 告警中心 ---------------- */
