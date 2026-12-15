@@ -90,6 +90,10 @@ class FallMonitor:
         per_track_reset_frames: Optional[int] = None,
         debounce_frames: Optional[int] = None,
         scene_cut_diff=None,
+        track_ttl_sec: Optional[float] = None,
+        track_min_hits: Optional[int] = None,
+        iou_threshold: Optional[float] = None,
+        disable_scene_cut: bool = False,
     ) -> None:
         from fallwatch.state_machine import FallStateMachine
 
@@ -109,10 +113,19 @@ class FallMonitor:
             "per_track_cooldown_sec": per_track_cooldown_sec,
             "per_track_reset_frames": per_track_reset_frames,
             "debounce_frames": debounce_frames,
+            # 轨迹匹配的存活时间/最小命中数: 实时推流是稀疏帧(1~2 秒一帧),
+            # 默认 TRACK_TTL_SEC=2s 会让轨迹每帧都被判死, 必须按帧距放大
+            "track_ttl_sec": track_ttl_sec,
+            "track_min_hits": track_min_hits,
+            "iou_threshold": iou_threshold,
         }
         if scene_cut_diff is not None:
             kwargs["scene_cut_diff"] = scene_cut_diff
         self.machine = FallStateMachine(**kwargs)
+        if disable_scene_cut:
+            # 实时监控是固定机位, 帧间亮度抖动不该清空状态机;
+            # SceneCutDetector.threshold=None 即关闭场景切换检测
+            self.machine.scene.threshold = None
         self._last_detections = []
 
     def process(self, frame: "np.ndarray", t: float, *, run_inference: bool = True):

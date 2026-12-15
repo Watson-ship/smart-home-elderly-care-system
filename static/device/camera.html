@@ -37,7 +37,7 @@
 <body>
   <h1>摄像头推流 · 设备端 <span class="tag" id="state">未开始</span></h1>
   <div class="sub">
-    在你自己的电脑上打开（浏览器只能访问本机摄像头）。开始后会每 2 秒推一帧、每 10 秒发一次心跳。
+    在你自己的电脑上打开（浏览器只能访问本机摄像头）。开始后会每 1 秒推一帧、每 10 秒发一次心跳。
   </div>
 
   <div class="wrap">
@@ -69,7 +69,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const FRAME_INTERVAL = 2000;   // 每 2 秒推一帧
+const FRAME_INTERVAL = 1000;   // 每 1 秒推一帧(服务端单帧推理约 0.11 秒, 1 fps 让跌倒判定更快)
 const BEAT_INTERVAL = 10000;   // 每 10 秒心跳
 
 let stream = null;

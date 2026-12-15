@@ -11,7 +11,7 @@ Owner 划分 (两人共用本文件, 不要动对方的部分):
         POST /api/device/detect/latest  不用重传: 直接检测该设备最新上传的那段视频
         POST /api/device/bind        绑定设备与老人
         GET  /api/device/stream/{sn} 家属端查看最新跌倒截图(FileResponse, 直接给 img src)
-        POST /api/device/frame       设备推一帧实时画面(阶段 3, 只进内存, 不建告警)
+        POST /api/device/frame       设备推一帧实时画面(阶段 3, 帧只进内存, 后台 AI 判跌倒)
         GET  /api/device/live/{sn}   家属端看实时画面(MJPEG 推流, 直接给 img src)
     Person B (家属方向) —— 阶段 2 追加
         GET  /api/device                 家属查看自己老人绑定的摄像头列表
@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from db.session import get_current_user, get_db
-from domains.device import live, service
+from domains.device import live, live_detect, service
 from models import Elder
 from schemas.common_schema import BaseResp, ok
 from schemas.device_schema import (
@@ -447,19 +447,22 @@ def get_stream_snapshot(device_sn: str, name: str | None = None):
 @router.post(
     "/frame",
     response_model=BaseResp[FrameUploadResp],
-    summary="设备上传一帧实时画面(阶段3, 不建告警)",
+    summary="设备上传一帧实时画面(供直播, 同时后台 AI 判跌倒)",
 )
 async def upload_frame(
     device_sn: str = Form(..., description="设备序列号"),
     file: UploadFile = File(..., description="当前这一帧的截图(jpg)"),
     db: Session = Depends(get_db),
 ):
-    """摄像端每 N 秒(默认 2 秒)推一帧过来, 用于家属端看"动起来"的画面。
+    """摄像端每 1 秒推一帧过来, 用于家属端看"动起来"的画面。
 
     和 /stream 的区别(重要):
-        /stream  跌倒截图 -> 落盘 static/stream/ + 写 alert 告警
-        /frame   实时画面 -> 只放内存最新一帧, **不落盘、不建告警、不写库**
-        实时画面每 2 秒来一次, 走 /stream 会每 2 秒建一条告警, 所以必须分开。
+        /stream  跌倒截图 -> 落盘 static/stream/ + 写 alert 告警(摄像端自己判定)
+        /frame   实时画面 -> 帧本身只放内存最新一帧, **不落盘**;
+                 但同一帧会交给后台 AI 判定(见 domains/device/live_detect.py),
+                 判定到跌倒时**会**截图落盘并生成 alert/工单 —— 实时视频链路和
+                 告警业务就是在这里打通的。
+        实时画面每 2 秒来一次, 每帧都走 /stream 会每 2 秒建一条告警, 所以必须分开。
 
     服务端只保留每台设备最后一帧, 15 秒没有新帧就视为断流,
     此时 /live/{sn} 的连接自动结束(前端 <img> 会显示占位图)。
@@ -481,6 +484,8 @@ async def upload_frame(
         raise HTTPException(status_code=404, detail=f"设备 {device_sn} 未注册, 请先调 /register")
 
     live.publish(device_sn, data)
+    # 同一帧排进后台 AI 跌倒判定(不阻塞推流响应), 跌倒会像摄像端一样截图 + 建告警
+    live_detect.submit_frame(device_sn, data)
     return ok(
         FrameUploadResp(
             device_sn=device_sn,
