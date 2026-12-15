@@ -26,12 +26,12 @@
 
     /* ---------------- 基础工具 ---------------- */
 
-    function toast(msg, isError) {
+    function toast(msg, isError, durationMs) {
         const box = $("#toast");
         box.textContent = msg;
         box.className = "toast show" + (isError ? " error" : "");
         clearTimeout(toast._t);
-        toast._t = setTimeout(() => { box.className = "toast"; }, 2200);
+        toast._t = setTimeout(() => { box.className = "toast"; }, durationMs || 2200);
     }
 
     /* 页面内确认/输入弹窗: 返回 null=取消, true 或输入字符串=确定。
@@ -870,6 +870,78 @@
         }
     }
 
+    /* ---------------- 未服提醒(纯前端, 只用现有接口) ----------------
+     * 后端定时任务会把"超时没确认"的药自动补记成未服(medicine_record)。
+     * 这里 30 秒轮询一次今天的服药记录 + 用药计划(都是现有接口),
+     * 发现新增的"未服"就弹红色提醒 + 顶栏红点, 家属不用翻记录也能被提醒到。
+     */
+
+    let _msgTimer = null;
+    let _untakenSeen = new Set();
+    let _msgFirstLoad = true;
+
+    function todayYMD() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    async function refreshUntakenNotice() {
+        if (!state.token) return;
+        try {
+            const todayStr = todayYMD();
+            const [recPage, planPage] = await Promise.all([
+                api(`/api/medicine/record?start_date=${todayStr}&end_date=${todayStr}&size=100`),
+                api("/api/medicine/plans?size=100"),
+            ]);
+            const planMap = {};
+            ((planPage && planPage.items) || []).forEach((p) => { planMap[p.id] = p; });
+
+            const untaken = ((recPage && recPage.items) || []).filter((r) => r.take_result === "untaken");
+
+            // 红点 = 今天未服次数
+            const badge = $("#msgBadge");
+            badge.textContent = untaken.length > 0 ? String(untaken.length) : "";
+            badge.classList.toggle("hidden", untaken.length === 0);
+
+            // 新出现的未服(或刚打开页面时已经有未服) -> 红色弹条提醒
+            const fresh = untaken.filter((r) => !_untakenSeen.has(r.id));
+            untaken.forEach((r) => _untakenSeen.add(r.id));
+            if (fresh.length) {
+                if (_msgFirstLoad) {
+                    toast(`⚠ 今日已有 ${untaken.length} 次未按时服药，请尽快联系老人`, true, 8000);
+                } else {
+                    const r = fresh[fresh.length - 1];
+                    const p = planMap[r.plan_id] || {};
+                    toast(`⚠ 「${p.medicine_name || "用药计划"}」${String(p.take_time || "").slice(0, 5)} 未按时服药，请尽快联系老人`, true, 8000);
+                }
+            }
+            _msgFirstLoad = false;
+
+            // 面板 = 今天的未服明细
+            $("#msgList").innerHTML = untaken.length
+                ? untaken.map((r) => {
+                    const p = planMap[r.plan_id] || {};
+                    return `
+                    <div class="msg-item unread">
+                        <div class="msg-title">⚠ 未按时服药</div>
+                        <div class="msg-content">「${p.medicine_name || "用药计划#" + r.plan_id}」计划 ${String(p.take_time || "").slice(0, 5)} · ${r.remind_date || ""}</div>
+                        <div class="msg-time">${r.record_time || ""} 记录</div>
+                    </div>`;
+                }).join("")
+                : '<p class="hint">今天没有未服记录</p>';
+        } catch { /* 静默失败, 30 秒后下一轮再试 */ }
+    }
+
+    function initUntakenNotice() {
+        $("#msgBtn").addEventListener("click", () => {
+            $("#msgPanel").classList.toggle("hidden");
+            refreshUntakenNotice();
+        });
+        $("#msgClose").addEventListener("click", () => $("#msgPanel").classList.add("hidden"));
+        refreshUntakenNotice();
+        _msgTimer = setInterval(refreshUntakenNotice, 30000);  // 30 秒轮询, 有新未服立刻提醒
+    }
+
     /* ---------------- 启动 ---------------- */
 
     function boot() {
@@ -894,6 +966,7 @@
         initVideo();
         initAlerts();
         initMedicine();
+        initUntakenNotice();
         renderElderBind();
         $("#elderBindBtn").addEventListener("click", verifyElder);
         $("#elderPassword").addEventListener("keydown", (ev) => { if (ev.key === "Enter") verifyElder(); });

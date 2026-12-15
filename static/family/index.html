@@ -5,6 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>家属端 - 居家老人监测系统</title>
     <link rel="stylesheet" href="style.css">
+    <style>
+        /* 未服提醒面板(纯前端轮询服药记录, 新增"未服"就弹提醒) */
+        .msg-panel {
+            position: fixed; top: 64px; right: 24px; width: 360px; max-height: 62vh; overflow: auto;
+            background: #fff; border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .18);
+            z-index: 60; padding: 14px 16px;
+        }
+        .msg-panel .msg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .msg-item { padding: 10px 12px; border-radius: 10px; background: #f7f7f9; margin-bottom: 8px; }
+        .msg-item.unread { background: #fff1f0; border-left: 3px solid #ef4444; }
+        .msg-title { font-weight: 700; font-size: 14px; }
+        .msg-content { font-size: 13px; color: #444; margin-top: 2px; }
+        .msg-time { font-size: 12px; color: #999; margin-top: 4px; }
+        #msgBadge {
+            display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px;
+            background: #ef4444; color: #fff; font-size: 12px; line-height: 18px;
+        }
+        #msgBadge.hidden { display: none; }
+    </style>
 </head>
 <body>
 
@@ -48,9 +67,19 @@
     <div class="topbar">
         <h1>家属端 · 居家老人监测</h1>
         <div class="row">
+            <button class="btn small" id="msgBtn">🔔 提醒 <span id="msgBadge" class="hidden">0</span></button>
             <span class="who" id="whoami">未登录</span>
             <button class="btn small" id="logoutBtn">退出</button>
         </div>
+    </div>
+
+    <!-- 未服提醒面板 -->
+    <div id="msgPanel" class="msg-panel hidden">
+        <div class="msg-head">
+            <b>未服提醒</b>
+            <button class="btn small" id="msgClose">关闭</button>
+        </div>
+        <div id="msgList"><p class="hint">加载中...</p></div>
     </div>
 
     <div class="layout">
