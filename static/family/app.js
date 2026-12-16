@@ -79,7 +79,8 @@
         let body = null;
         try { body = await res.json(); } catch (e) { /* 非 JSON 响应 */ }
 
-        if (res.status === 401) {
+        if (res.status === 401 && state.token) {
+            // 已登录状态下 401 才是"令牌过期"; 登录接口本身 401 是账号密码错
             logout(true);
             throw new Error("登录已过期，请重新登录");
         }
