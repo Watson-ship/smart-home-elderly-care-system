@@ -50,3 +50,145 @@ html, body {
     background-color: #e9ecef;
     font-weight: bold;
 }
+
+/* ================= 新版登录/注册界面 ================= */
+
+.auth-overlay {
+    position: fixed !important;
+    inset: 0;
+    z-index: 99999 !important;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: radial-gradient(circle at top left, #1d4ed8 0%, #0f172a 55%, #020617 100%);
+}
+
+.auth-overlay.d-none {
+    display: none !important;
+}
+
+.auth-card {
+    width: min(920px, 95vw);
+    min-height: 540px;
+    display: flex;
+    overflow: hidden;
+    border-radius: 22px;
+    background: #fff;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+}
+
+.auth-side {
+    width: 42%;
+    padding: 42px 34px;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background:
+        linear-gradient(160deg, rgba(255,255,255,0.16), rgba(255,255,255,0.02)),
+        linear-gradient(135deg, #2563eb 0%, #1d4ed8 50%, #0f766e 100%);
+}
+
+.auth-side h2 {
+    color: #fff;
+    font-weight: 700;
+}
+
+.auth-logo {
+    font-size: 46px;
+    line-height: 1;
+}
+
+.auth-sub {
+    opacity: 0.9;
+    font-size: 14px;
+}
+
+.auth-features {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 14px;
+    padding: 18px 0;
+    border-top: 1px solid rgba(255,255,255,0.25);
+    border-bottom: 1px solid rgba(255,255,255,0.25);
+}
+
+.auth-foot {
+    font-size: 12px;
+    opacity: 0.75;
+}
+
+.auth-main {
+    flex: 1;
+    padding: 44px 46px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.auth-tabs {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 28px;
+    background: #f1f5f9;
+    padding: 6px;
+    border-radius: 12px;
+}
+
+.auth-tab {
+    flex: 1;
+    border: none;
+    background: transparent;
+    padding: 10px 14px;
+    border-radius: 9px;
+    font-weight: 600;
+    color: #64748b;
+    transition: all .2s ease;
+}
+
+.auth-tab.active {
+    background: #fff;
+    color: #1d4ed8;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.auth-input {
+    padding: 11px 14px;
+    border-radius: 10px;
+    border: 1px solid #dbe3ef;
+    background: #f8fafc;
+}
+
+.auth-input:focus {
+    background: #fff;
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 0.2rem rgba(59, 130, 246, 0.15);
+}
+
+.auth-btn {
+    padding: 11px 16px;
+    border-radius: 10px;
+    font-weight: 600;
+}
+
+@media (max-width: 768px) {
+    .auth-card {
+        flex-direction: column;
+        min-height: auto;
+    }
+
+    .auth-side {
+        width: 100%;
+        padding: 28px 24px;
+    }
+
+    .auth-main {
+        padding: 30px 24px;
+    }
+
+    .auth-features {
+        display: none;
+    }
+}

@@ -55,6 +55,18 @@ function updateLoginUI() {
 
 // ================== 初始化 ==================
 document.addEventListener("DOMContentLoaded", () => {
+    // 清理之前可能保存过的账号密码
+    localStorage.removeItem('social_saved_username');
+    localStorage.removeItem('social_saved_password');
+
+    // 登录/注册输入框强制清空，避免浏览器自动填入
+    const userInput = document.getElementById('login-username');
+    const pwdInput = document.getElementById('login-password');
+    if (userInput) userInput.value = '';
+    if (pwdInput) pwdInput.value = '';
+
+    toggleAuthMode('login');
+
     if (updateLoginUI()) {
         loadElders();
         startAutoRefresh();
@@ -65,14 +77,21 @@ document.addEventListener("DOMContentLoaded", () => {
 function toggleAuthMode(mode) {
     const loginBox = document.getElementById('login-box');
     const registerBox = document.getElementById('register-box');
+    const tabLogin = document.getElementById('tab-login');
+    const tabRegister = document.getElementById('tab-register');
+
     if (!loginBox || !registerBox) return;
 
     if (mode === 'register') {
         loginBox.classList.add('d-none');
         registerBox.classList.remove('d-none');
+        tabLogin?.classList.remove('active');
+        tabRegister?.classList.add('active');
     } else {
         registerBox.classList.add('d-none');
         loginBox.classList.remove('d-none');
+        tabRegister?.classList.remove('active');
+        tabLogin?.classList.add('active');
     }
 }
 
