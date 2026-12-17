@@ -678,13 +678,20 @@
             if (!data.items.length) {
                 body.innerHTML = '<tr><td colspan="5" class="empty">该时间段没有服药记录</td></tr>';
             } else {
-                body.innerHTML = data.items.map((r) => `<tr>
+                body.innerHTML = data.items.map((r) => {
+                    // "标记为已服"按记录 id 调 PUT, 历史日期的未服也能改
+                    const canMark = r.take_result === "untaken";
+                    const resultCell = r.take_result === "taken"
+                        ? '<span class="badge ok">已服</span>'
+                        : `<span class="badge warn">未服</span>${canMark ? ` <button class="btn small" data-taken="${r.id}">标记为已服</button>` : ""}`;
+                    return `<tr>
                     <td>${r.id}</td>
                     <td>${r.plan_id}</td>
                     <td>${r.remind_date}</td>
-                    <td>${r.take_result === "taken" ? '<span class="badge ok">已服</span>' : `<span class="badge warn">未服</span> <button class="btn small" data-taken="${r.plan_id}">标记为已服</button>`}</td>
+                    <td>${resultCell} <button class="btn small" data-delrecord="${r.id}">删除</button></td>
                     <td>${fmtTime(r.record_time)}</td>
-                </tr>`).join("");
+                </tr>`;
+                }).join("");
             }
             $("#recordPageInfo").textContent = `第 ${data.page || state.recordPage} / ${state.recordPages} 页，共 ${data.total} 条`;
             $("#recordPrev").disabled = state.recordPage <= 1;
@@ -725,7 +732,12 @@
         $("#recordNext").addEventListener("click", () => searchRecords(state.recordPage + 1));
         $("#recordBody").addEventListener("click", (ev) => {
             const b = ev.target.closest("[data-taken]");
-            if (b) markTaken(b.dataset.taken);
+            if (b) {
+                markTaken(b.dataset.taken);
+                return;
+            }
+            const d = ev.target.closest("[data-delrecord]");
+            if (d) deleteRecord(d.dataset.delrecord);
         });
     }
 
@@ -949,17 +961,39 @@
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     }
 
-    /* 家属替老人把"未服"补登记为"已服"(后端允许 family 角色, 只能操作自己绑定的老人) */
-    async function markTaken(planId) {
+    /* 家属替老人把"未服"补登记为"已服"(后端允许 family 角色, 只能操作自己绑定的老人)
+     * 按记录 id 走 PUT: POST /record 只认 plan_id + 今天, 历史日期会报"今天已确认过该计划" */
+    async function markTaken(recordId) {
         try {
-            await api("/api/medicine/record", {
-                method: "POST",
-                body: JSON.stringify({ plan_id: Number(planId), take_result: "taken" }),
+            await api(`/api/medicine/record/${recordId}`, {
+                method: "PUT",
+                // 注意: 这里必须传对象. 传 JSON 字符串时 api() 不会补 Content-Type,
+                // 后端会把 body 当成字符串解析, 返回 422"参数校验失败"
+                body: { take_result: "taken" },
             });
             toast("已标记为已服");
             refreshUntakenNotice();
             searchRecords(state.recordPage);
             loadStats();
+        } catch (e) {
+            toast(e.message, true);
+        }
+    }
+
+    /* 删除一条服药记录(纠错): 双确认, 删除后重算统计和未服红点 */
+    async function deleteRecord(recordId) {
+        const sure = await ask({
+            title: "删除服药记录",
+            message: "删除后不可恢复，按时服药率会重新计算，确定删除这条记录吗？",
+            confirmText: "删除"
+        });
+        if (!sure) return;
+        try {
+            await api(`/api/medicine/record/${recordId}`, { method: "DELETE" });
+            toast("已删除该条服药记录");
+            searchRecords(state.recordPage);
+            loadStats();
+            refreshUntakenNotice();
         } catch (e) {
             toast(e.message, true);
         }
@@ -1021,7 +1055,7 @@
                         <div class="msg-title">⚠ 未按时服药</div>
                         <div class="msg-content">「${p.medicine_name || "用药计划#" + r.plan_id}」计划 ${String(p.take_time || "").slice(0, 5)} · ${r.remind_date || ""}</div>
                         <div class="msg-time">${r.record_time || ""} 记录</div>
-                        <button class="btn small" data-taken="${r.plan_id}" style="margin-top:6px">✓ 标记为已服</button>
+                        <button class="btn small" data-taken="${r.id}" style="margin-top:6px">✓ 标记为已服</button>
                     </div>`;
                 }).join("")
                 : '<p class="hint">今天没有未服记录</p>';
