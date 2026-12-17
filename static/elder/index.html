@@ -314,15 +314,19 @@ async function simulateUntaken() {
     speak("已记录一条未服药，请到家属端查看");
     loadPlans();
   } catch (e) {
-    out.textContent = "模拟失败：" + (e.message || "未知错误");
+    const m = String(e && e.message || "");
+    out.textContent = /fetch/i.test(m)
+      ? "模拟失败：连不上后端。请确认后端已启动，且本页是从后端地址打开的（如 http://localhost:5000/static/elder/index.html）"
+      : "模拟失败：" + (m || "未知错误");
   }
 }
 
 function resetAll() {
-  if (!confirm("确定要重置所有提醒状态吗？")) return;
+  if (!confirm("确定要重置吗？\n\n只清除本机“今天已提醒/已确认”的标记，不会删除数据库里的服药记录，也不会退出登录。")) return;
   localStorage.removeItem(REMINDER_STATE_KEY);
   localStorage.removeItem("elder_confirmed_today");
   localStorage.removeItem("elder_reminder_v2");
+  alert("已重置本地提醒状态。\n若当前有已到点且未确认的计划，提醒会重新弹出；今天已确认过的计划不会重复提醒。");
   location.reload();
 }
 </script>
