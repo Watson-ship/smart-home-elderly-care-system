@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>居家老人监护系统</title>
-<script src="/static/elder/common.js?v=3"></script>
+<script src="/static/elder/common.js?v=7"></script>
 </head>
 <body>
 
@@ -17,10 +17,10 @@
 
   <div class="card" style="margin-top: 30px">
     <label>账号</label>
-    <input id="username" value="elder_zhang" placeholder="请输入账号">
+    <input id="username" placeholder="请输入账号" autocomplete="off">
 
     <label>密码</label>
-    <input id="password" type="password" value="123456" placeholder="请输入密码"
+    <input id="password" type="password" placeholder="请输入密码" autocomplete="off"
            onkeydown="if(event.key==='Enter') doLogin()">
 
     <div class="row" style="margin-top: 20px">
@@ -74,7 +74,9 @@
 
   <div id="devBar" style="margin-top: 30px; text-align:center">
     <button onclick="testReminder()" style="font-size:13px; padding:6px 14px; background:#27272a; border:1px solid #3f3f46; color:#a1a1aa; border-radius:8px; cursor:pointer">🧪 测试提醒效果</button>
+    <button onclick="simulateUntaken()" style="font-size:13px; padding:6px 14px; background:#27272a; border:1px solid #3f3f46; color:#a1a1aa; border-radius:8px; cursor:pointer; margin-left:6px">🧪 模拟未服药</button>
     <button onclick="resetAll()" style="font-size:13px; padding:6px 14px; background:#27272a; border:1px solid #3f3f46; color:#a1a1aa; border-radius:8px; cursor:pointer; margin-left:6px">重置本地状态</button>
+    <div id="devMsg" style="font-size:13px; color:#a1a1aa; margin-top:8px"></div>
   </div>
 </div>
 
@@ -97,16 +99,25 @@ async function doLogin() {
     const data = await api("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ username: u, password: p }),
+      skipAuthRedirect: true,   // 密码错误是 401, 按"账号或密码错误"提示, 不跳转
     });
-    setToken(data.token);
-    setUser({ user_id: data.user_id, role: data.role, elder_id: data.elder_id });
+
+    // 非老人账号: 直接拒绝, 不写入任何凭证, 停留登录视图
     if (data.role !== "elder") {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
       msg("此账号不是老人账号", "bad");
-      localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY);
       return;
     }
+
+    setToken(data.token);
+    setUser({ user_id: data.user_id, role: data.role, elder_id: data.elder_id });
+    msg("");
     showMain();
-  } catch (e) { msg(e.message, "bad"); }
+  } catch (e) {
+    // 密码错误: 红字提示, 密码框内容保留, 方便老人直接改
+    msg(e.message || "用户名或密码错误", "bad");
+  }
 }
 
 function showMain() {
@@ -191,21 +202,37 @@ async function loadPlans() {
     const localMap = loadConfirmedToday();
     if (localMap._date === todayStr) Object.keys(localMap).filter(k=>k!=='_date').forEach(id=>takenIds.add(Number(id)));
 
+    const hm = (p) => {
+      const [h, m] = String(p.take_time).slice(0, 5).split(":").map(Number);
+      return h * 60 + m;
+    };
     const sorted = all.filter(p => !takenIds.has(p.id))
       .filter(p => p.cycle !== "two_day" || !twoDaySkipToday())
       .sort((a,b) => String(a.take_time).localeCompare(String(b.take_time)));
     if (!sorted.length) { $("medCard").style.display = "none"; return; }
 
-    const next = sorted.find(p => {
-      const [h,m] = String(p.take_time).slice(0,5).split(":").map(Number);
-      return h*60+m >= curMin;
-    }) || sorted[0];
-    const tStr = String(next.take_time).slice(0,5);
+    // 优先显示"已经过点但还没确认"的那一剂(后端会自动补记成未服),
+    // 其次才是还没到点的下一剂。之前只找 >= 当前时间的, 漏服的那一剂永远不显示,
+    // 反而把"还没发生"的下一剂摆出来让人确认, 会把未来的药误记成已服。
+    const overdue = sorted.filter(p => hm(p) < curMin);
+    const target = overdue[0] || sorted.find(p => hm(p) >= curMin) || sorted[0];
+    const isOverdue = hm(target) < curMin;
+    const canConfirm = hm(target) <= curMin;
+    const tStr = String(target.take_time).slice(0,5);
+    const untakenIds = new Set(records.filter(r => r.take_result === "untaken").map(r => r.plan_id));
 
     $("medCard").style.display = "block";
-    $("medMain").textContent = `${next.medicine_name}  ${tStr}`;
-    $("medSub").textContent = `剂量：${next.dosage || '—'}`;
-    window._medNextId = next.id;   // "我已吃药"按钮确认的就是这张卡片上的计划
+    $("medMain").textContent = `${target.medicine_name}  ${tStr}`;
+    $("medSub").textContent = untakenIds.has(target.id)
+      ? `剂量：${target.dosage || '—'} · 已记为未服，请尽快补服`
+      : (isOverdue
+          ? `剂量：${target.dosage || '—'} · 已过服药时间，请尽快补服`
+          : `剂量：${target.dosage || '—'}`);
+
+    // 还没到服药时间就不给确认按钮, 避免把"接下来的那一剂"提前记成已服
+    const btn = $("medTakenBtn");
+    btn.style.display = canConfirm ? "" : "none";
+    window._medNextId = canConfirm ? target.id : null;
   } catch {}
 }
 
@@ -241,23 +268,56 @@ function doLogout() {
 
 /* ==================== 开发测试 ==================== */
 const TEST_PLAN_ID = 99999;
+let _testTimers = [];
+
 function testReminder() {
-  // 清掉上一次测试留下的状态, 保证每次点都能看到弹窗
+  // 清掉上一轮测试留下的状态和定时器, 保证每次点都从头开始
+  _testTimers.forEach(t => clearTimeout(t));
+  _testTimers = [];
   const st = loadReminderState();
   delete st[TEST_PLAN_ID];
   saveReminderState(st);
-  markReminderTriggered(TEST_PLAN_ID);
-  showMedicineReminder(
-    { id: TEST_PLAN_ID, medicine_name: "降压灵", dosage: "1片", take_time: "08:00" },
-    { count: 0, total: 3 },
-    {
-      onTaken: () => {
-        markReminderConfirmed(TEST_PLAN_ID);
-        speak("好的");
-      }
-    }
-  );
+
+  const plan = { id: TEST_PLAN_ID, medicine_name: "降压灵", dosage: "1片", take_time: "08:00" };
+  const total = REMINDER_GAPS.length;
+  const onTaken = () => {
+    _testTimers.forEach(t => clearTimeout(t));
+    _testTimers = [];
+    markReminderConfirmed(TEST_PLAN_ID);
+    speak("好的");
+  };
+
+  // 和正式计划同一套节奏: 第 1 轮立刻响, 之后每 REMINDER_GAPS 再响一轮,
+  // 每轮蜂鸣+语音约 1 分钟; 最后一轮由 showMedicineReminder 自动关窗
+  let acc = 0;
+  for (let i = 0; i < total; i++) {
+    acc += (REMINDER_GAPS[i] || 0) * 1000;
+    const count = i;
+    const fire = () => {
+      // 已点"已吃药"就不再补弹(防御: 定时器与点击竞争)
+      if (loadReminderState()[TEST_PLAN_ID]?.confirmed) return;
+      showMedicineReminder(plan, { count, total }, { onTaken });
+    };
+    if (acc === 0) fire();
+    else _testTimers.push(setTimeout(fire, acc));
+  }
 }
+
+/* 演示用: 立刻写一条今天的"未服"记录(后端 /dev/simulate-untaken),
+ * 家属端刷新就能看到未服提醒; 重复点会先删旧再建, 方便反复演示。 */
+async function simulateUntaken() {
+  const out = $("devMsg");
+  out.textContent = "正在写入…";
+  try {
+    const d = await api("/api/medicine/dev/simulate-untaken", { method: "POST" });
+    out.textContent = `已写入未服记录 #${d.id}（${d.remind_date} ${d.take_result}），去家属端看看`;
+    speak("已记录一条未服药，请到家属端查看");
+    loadPlans();
+  } catch (e) {
+    out.textContent = "模拟失败：" + (e.message || "未知错误");
+  }
+}
+
 function resetAll() {
   if (!confirm("确定要重置所有提醒状态吗？")) return;
   localStorage.removeItem(REMINDER_STATE_KEY);

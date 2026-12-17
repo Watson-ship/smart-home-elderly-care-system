@@ -17,13 +17,20 @@ function logout()    { localStorage.removeItem(TOKEN_KEY); localStorage.removeIt
 
 /* ---------- API 封装 ---------- */
 async function api(path, opts = {}) {
-  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  // skipAuthRedirect: 登录接口的 401 表示"账号或密码错误",
+  // 不能按"登录过期"处理(那会清 token 并跳转, 导致错误提示一闪而过、密码框被重置)
+  const { skipAuthRedirect, ...init } = opts;
+  const headers = { "Content-Type": "application/json", ...(init.headers || {}) };
   const token = getToken();
   if (token) headers["Authorization"] = "Bearer " + token;
-  const r = await fetch(path, { ...opts, headers });
-  if (r.status === 401) { logout(); throw new Error("登录已过期，请重新登录"); }
+  const r = await fetch(path, { ...init, headers });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.msg || `HTTP ${r.status}`);
+  if (r.status === 401) {
+    if (skipAuthRedirect) throw new Error(body.msg || body.detail || "用户名或密码错误");
+    logout();
+    throw new Error("登录已过期，请重新登录");
+  }
+  if (!r.ok) throw new Error(body.msg || body.detail || `HTTP ${r.status}`);
   return body.data;
 }
 
@@ -424,16 +431,17 @@ function showMedicineReminder(plan, reminderInfo, callbacks) {
 
   // 触发音效和语音。闹钟式: 一轮蜂鸣+语音约 8 秒, 每 10 秒一轮, 共 6 轮(约 1 分钟)后安静,
   // 不逼着老人马上确认; 点"已吃药"或关弹窗立即静音(cleanup 会 alarmOff), 不会"关掉还一直响"
+  let seq = null;   // 当前这轮的蜂鸣序列, 关窗时立刻停掉(不能新建一个 beep 去 stop)
   function cleanup(removePopup = false) {
     alarmOff();
-    try { beep().stop(); } catch {}
+    if (seq) { try { seq.stop(); } catch {} seq = null; }
     if (removePopup && popup.parentNode) popup.parentNode.removeChild(popup);
   }
   cleanup();
   const maxBeeps = isLast ? 5 : 3;
 
   function ringRound() {
-    beepSequence(maxBeeps, 0.35);
+    seq = beepSequence(maxBeeps, 0.35);
     speak(isLast
       ? `紧急！请立即吃${plan.medicine_name}！剂量${plan.dosage || ''}！`
       : `嘀嘀嘀，该吃药啦！请吃${plan.medicine_name}，剂量${plan.dosage || ''}`);
@@ -523,8 +531,16 @@ function registerMedicineReminder(opts) {
                 body: JSON.stringify({ plan_id: plan.id, take_result: "taken" }),
               });
               speak("好的，已记录您吃过了");
-            } catch {
-              speak("好的");  // 后端挂了也报平安
+            } catch (e) {
+              // 没落库就不能假装成功: 撤掉本地标记, 下一轮提醒继续, 老人可以再点一次
+              const m2 = loadConfirmedToday();
+              delete m2[plan.id];
+              saveConfirmedToday(m2);
+              const st = loadReminderState();
+              if (st[check.stateKey]) st[check.stateKey].confirmed = false;
+              saveReminderState(st);
+              console.error("[服药确认失败]", e);
+              speak("记录失败，请再点一次");
             }
           },
         });
