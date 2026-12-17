@@ -16,9 +16,10 @@
 
 依赖: 只用标准库, 不引入额外包。
 """
+import asyncio
 import threading
 import time
-from typing import Iterator, Optional, Tuple
+from typing import AsyncIterator, Iterator, Optional, Tuple
 
 # 超过这个秒数没有新帧, 就认为设备断流了(MJPEG 连接会自动结束, 浏览器显示占位)
 LIVE_IDLE_TIMEOUT = 15.0
@@ -29,8 +30,13 @@ BOUNDARY = "frame"
 _lock = threading.Lock()
 # device_sn -> (jpeg 字节, 收到该帧的 monotonic 时间)
 _latest: dict[str, Tuple[bytes, float]] = {}
-# device_sn -> 正在看的人数(仅用于返回给前端展示/排查)
-_viewers: dict[str, int] = {}
+# device_sn -> {观看会话ID: 最后一次心跳时间}
+# 为什么按心跳算人数而不是在 MJPEG 生成器里 +1/-1:
+#   浏览器断开时生成器不一定能被及时取消(同步生成器在线程池里根本收不到取消),
+#   人数只增不减 —— 家属点"停止"后反而越来越多。改成家属端每 5 秒上报一次心跳,
+#   停止观看时主动撤销, 超过 WATCH_TTL 没心跳就自动剔除, 人数才是准的。
+_watchers: dict[str, dict[str, float]] = {}
+WATCH_TTL = 12.0
 
 
 def publish(device_sn: str, jpeg: bytes) -> None:
@@ -55,10 +61,40 @@ def latest(device_sn: str) -> Optional[Tuple[bytes, float]]:
         return item
 
 
-def viewer_count(device_sn: str) -> int:
-    """当前正在观看这台设备的人数。"""
+def _prune_watchers(device_sn: str) -> None:
+    """剔除超过 WATCH_TTL 没心跳的观看会话(调用方要持有 _lock)。"""
+    m = _watchers.get(device_sn)
+    if not m:
+        return
+    now = time.monotonic()
+    for sid, ts in list(m.items()):
+        if now - ts > WATCH_TTL:
+            m.pop(sid, None)
+    if not m:
+        _watchers.pop(device_sn, None)
+
+
+def watch(device_sn: str, session_id: str) -> None:
+    """家属端上报"我正在看"(心跳), 每 5 秒一次。"""
     with _lock:
-        return _viewers.get(device_sn, 0)
+        _watchers.setdefault(device_sn, {})[session_id] = time.monotonic()
+
+
+def unwatch(device_sn: str, session_id: str) -> None:
+    """家属端停止观看, 立刻撤销心跳(人数马上减 1)。"""
+    with _lock:
+        m = _watchers.get(device_sn)
+        if m:
+            m.pop(session_id, None)
+            if not m:
+                _watchers.pop(device_sn, None)
+
+
+def viewer_count(device_sn: str) -> int:
+    """当前正在观看这台设备的人数(按 12 秒内有心跳的会话统计)。"""
+    with _lock:
+        _prune_watchers(device_sn)
+        return len(_watchers.get(device_sn, {}))
 
 
 def clear(device_sn: str) -> None:
@@ -86,6 +122,29 @@ def _part(jpeg: bytes) -> bytes:
     ).encode("ascii") + jpeg + b"\r\n"
 
 
+async def mjpeg_chunks_async(device_sn: str, request=None, fps: float = 10.0) -> AsyncIterator[bytes]:
+    """MJPEG 推流生成器(async 版, HTTP 路由用这个)。
+
+    观看人数**不在这里统计**, 由 watch/unwatch/viewer_count 的心跳机制负责 ——
+    生成器是否被及时取消并不可靠(同步生成器在线程池里收不到取消), 在这里
+    +1/-1 一定会漏减, 人数只增不减。
+    这里只负责: 有新帧就推; 断流或探到客户端断开就结束。
+    """
+    frame_interval = 1.0 / max(fps, 1.0)
+    last_ts = -1.0
+    while True:
+        if request is not None and await request.is_disconnected():
+            return
+        item = latest(device_sn)
+        if item is None:
+            return
+        jpeg, ts = item
+        if ts != last_ts:
+            last_ts = ts
+            yield _part(jpeg)
+        await asyncio.sleep(frame_interval)
+
+
 def mjpeg_chunks(device_sn: str, fps: float = 10.0) -> Iterator[bytes]:
     """MJPEG 生成器: 有新帧就推, 没新帧就重复最后一帧(保持画面不闪)。
 
@@ -95,23 +154,13 @@ def mjpeg_chunks(device_sn: str, fps: float = 10.0) -> Iterator[bytes]:
     """
     frame_interval = 1.0 / max(fps, 1.0)
     last_ts = -1.0
-    with _lock:
-        _viewers[device_sn] = _viewers.get(device_sn, 0) + 1
-    try:
-        while True:
-            item = latest(device_sn)
-            if item is None:
-                # 一开始就没帧 / 中途断流: 结束, 前端 <img> 自然显示裂图或占位
-                return
-            jpeg, ts = item
-            if ts != last_ts:
-                last_ts = ts
-                yield _part(jpeg)
-            time.sleep(frame_interval)
-    finally:
-        with _lock:
-            remain = _viewers.get(device_sn, 1) - 1
-            if remain > 0:
-                _viewers[device_sn] = remain
-            else:
-                _viewers.pop(device_sn, None)
+    while True:
+        item = latest(device_sn)
+        if item is None:
+            # 一开始就没帧 / 中途断流: 结束, 前端 <img> 自然显示裂图或占位
+            return
+        jpeg, ts = item
+        if ts != last_ts:
+            last_ts = ts
+            yield _part(jpeg)
+        time.sleep(frame_interval)

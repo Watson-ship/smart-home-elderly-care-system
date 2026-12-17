@@ -28,7 +28,7 @@ from pathlib import Path
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
@@ -497,7 +497,7 @@ async def upload_frame(
 
 
 @router.get("/live/{device_sn}", summary="家属端实时画面(MJPEG 推流)")
-def live_stream(device_sn: str):
+def live_stream(device_sn: str, request: Request):
     """把设备推来的帧拼成 MJPEG 流, 浏览器里一个 <img> 就能看到会动的画面。
 
     用法(前端/演示页, 不需要 token, 和 /stream/{sn} 一致):
@@ -521,10 +521,39 @@ def live_stream(device_sn: str):
         )
 
     return StreamingResponse(
-        live.mjpeg_chunks(safe_sn),
+        live.mjpeg_chunks_async(safe_sn, request),
         media_type=f"multipart/x-mixed-replace; boundary={live.BOUNDARY}",
         headers={"Cache-Control": "no-cache", "Connection": "close"},
     )
+
+
+@router.post("/watch/{device_sn}", summary="家属端上报正在观看(心跳)")
+def watch_ping(
+    device_sn: str,
+    session_id: str = Query(..., min_length=1, max_length=64, description="前端生成的观看会话ID"),
+):
+    """家属端每 5 秒调一次, 表示"我还在看"。
+
+    为什么人数不靠 MJPEG 连接 +1/-1: 浏览器断开时生成器不一定被及时取消,
+    人数会只增不减。改成心跳后, 停止观看立刻减 1, 断网/关页面 12 秒后自动剔除。
+    """
+    safe_sn = "".join(ch for ch in device_sn if ch.isalnum() or ch in "-_")
+    if not safe_sn:
+        raise HTTPException(status_code=400, detail="设备序列号不合法")
+    live.watch(safe_sn, session_id)
+    return ok({"device_sn": safe_sn, "viewers": live.viewer_count(safe_sn)})
+
+
+@router.delete("/watch/{device_sn}", summary="家属端停止观看(撤销心跳)")
+def watch_stop(
+    device_sn: str,
+    session_id: str = Query(..., min_length=1, max_length=64, description="前端生成的观看会话ID"),
+):
+    safe_sn = "".join(ch for ch in device_sn if ch.isalnum() or ch in "-_")
+    if not safe_sn:
+        raise HTTPException(status_code=400, detail="设备序列号不合法")
+    live.unwatch(safe_sn, session_id)
+    return ok({"device_sn": safe_sn, "viewers": live.viewer_count(safe_sn)})
 
 
 @router.post("/bind", response_model=BaseResp[BindResp], summary="绑定设备与老人")
