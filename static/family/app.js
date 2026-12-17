@@ -13,6 +13,10 @@
         elder: JSON.parse(localStorage.getItem(ELDER_KEY) || "null"),
         elderToken: localStorage.getItem(ELDER_TOKEN_KEY) || "",
         videoTimer: null,
+        videoActive: false,
+        watchSid: "",
+        watchSn: "",
+        watchTimer: null,
         alertPage: 1,
         alertPages: 1,
         planPage: 1,
@@ -234,6 +238,7 @@
     /* ---------------- 实时视频 ---------------- */
 
     function refreshFrame(silent) {
+        if (!state.videoActive) return;   // 已点"停止"就不再建连接
         const sn = $("#videoSn").value.trim();
         if (!sn) {
             if (!silent) toast("请先选择摄像头（没有的话先去绑定管理）", true);
@@ -244,21 +249,63 @@
         img.src = `/api/device/live/${encodeURIComponent(sn)}?t=${Date.now()}`;
     }
 
+    /* 观看人数靠心跳统计: 每 5 秒上报一次, 停止时立刻撤销(人数马上归零)。
+     * 不再依赖 MJPEG 长连接断开 —— 浏览器断开时服务端不一定能及时感知,
+     * 那样人数只会越涨越多(点上"停止"反而 +1)。 */
+    function watchPing() {
+        if (!state.watchSn || !state.watchSid) return;
+        const url = `/api/device/watch/${encodeURIComponent(state.watchSn)}?session_id=${encodeURIComponent(state.watchSid)}`;
+        fetch(url, { method: "POST" }).catch(() => {});
+    }
+
+    function startWatching(sn) {
+        stopWatching();
+        state.watchSn = sn;
+        state.watchSid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        watchPing();
+        state.watchTimer = setInterval(watchPing, 5000);
+    }
+
+    function stopWatching() {
+        if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = null; }
+        if (state.watchSn && state.watchSid) {
+            const url = `/api/device/watch/${encodeURIComponent(state.watchSn)}?session_id=${encodeURIComponent(state.watchSid)}`;
+            try { fetch(url, { method: "DELETE", keepalive: true }).catch(() => {}); } catch (e) { /* 关页面时忽略 */ }
+        }
+        state.watchSn = "";
+        state.watchSid = "";
+    }
+
     function startVideo() {
         const sn = $("#videoSn").value.trim();
         if (!sn) { toast("请先选择摄像头（没有的话先去绑定管理）", true); return; }
         localStorage.setItem("family_video_sn", sn);
         stopVideo();
+        state.videoActive = true;   // 必须在 refreshFrame 之前置为 true
         $("#videoStatus").innerHTML = '<span class="status-dot"></span>连接中...';
         refreshFrame();
         state.videoTimer = null;
+        startWatching(sn);
     }
 
     function stopVideo() {
+        const wasActive = state.videoActive;
+        state.videoActive = false;
+        stopWatching();
         if (state.videoTimer) { clearInterval(state.videoTimer); state.videoTimer = null; }
         clearTimeout(state.retryTimer);
         const img = $("#videoImg");
-        if (img) img.src = "";
+        if (img) {
+            // 置空字符串在部分浏览器会再发一次请求(甚至触发 error -> 自动重连),
+            // 所以直接移除 src 属性, 真正断开 MJPEG 长连接
+            img.removeAttribute("src");
+            img.classList.add("hidden");
+        }
+        const ph = $("#videoPlaceholder");
+        if (ph && wasActive) {
+            ph.classList.remove("hidden");
+            ph.textContent = "已停止观看";
+        }
     }
 
     async function loadVideoDevices() {
@@ -296,22 +343,26 @@
 
         const img = $("#videoImg");
         img.addEventListener("load", () => {
+            if (!state.videoActive) return;
             img.classList.remove("hidden");
             $("#videoPlaceholder").classList.add("hidden");
             $("#videoStatus").innerHTML = '<span class="status-dot online"></span>在线 · 画面已更新 ' + new Date().toLocaleTimeString();
         });
         img.addEventListener("error", () => {
-            if (!state.token) return;
+            if (!state.token || !state.videoActive) return;   // 主动"停止"后不要自动重连
             img.classList.add("hidden");
             $("#videoPlaceholder").classList.remove("hidden");
             $("#videoPlaceholder").textContent = "暂无画面（推流端未启动或设备不在线，5 秒后自动重试）";
             $("#videoStatus").innerHTML = '<span class="status-dot offline"></span>离线 / 暂无画面';
             clearTimeout(state.retryTimer);
             state.retryTimer = setTimeout(() => {
-                if (!state.token) return;
+                if (!state.token || !state.videoActive) return;
                 if (!$("#tab-video").classList.contains("hidden")) refreshFrame(true);
             }, 5000);
         });
+
+        // 关页面/刷新时也把心跳撤掉, 避免人数残留 12 秒
+        window.addEventListener("beforeunload", stopWatching);
     }
 
     /* ---------------- 上传视频检测 ---------------- */
@@ -631,7 +682,7 @@
                     <td>${r.id}</td>
                     <td>${r.plan_id}</td>
                     <td>${r.remind_date}</td>
-                    <td>${r.take_result === "taken" ? '<span class="badge ok">已服</span>' : '<span class="badge warn">未服</span>'}</td>
+                    <td>${r.take_result === "taken" ? '<span class="badge ok">已服</span>' : `<span class="badge warn">未服</span> <button class="btn small" data-taken="${r.plan_id}">标记为已服</button>`}</td>
                     <td>${fmtTime(r.record_time)}</td>
                 </tr>`).join("");
             }
@@ -672,6 +723,10 @@
         $("#recordSearch").addEventListener("click", () => searchRecords(1));
         $("#recordPrev").addEventListener("click", () => searchRecords(state.recordPage - 1));
         $("#recordNext").addEventListener("click", () => searchRecords(state.recordPage + 1));
+        $("#recordBody").addEventListener("click", (ev) => {
+            const b = ev.target.closest("[data-taken]");
+            if (b) markTaken(b.dataset.taken);
+        });
     }
 
     /* ---------------- 绑定管理 ---------------- */
@@ -885,12 +940,29 @@
      */
 
     let _msgTimer = null;
-    let _untakenSeen = new Set();
+    // id -> plan_id: 既用来判断"新出现的未服", 也用来判断"哪条未服被确认了"
+    let _untakenSeen = new Map();
     let _msgFirstLoad = true;
 
     function todayYMD() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    /* 家属替老人把"未服"补登记为"已服"(后端允许 family 角色, 只能操作自己绑定的老人) */
+    async function markTaken(planId) {
+        try {
+            await api("/api/medicine/record", {
+                method: "POST",
+                body: JSON.stringify({ plan_id: Number(planId), take_result: "taken" }),
+            });
+            toast("已标记为已服");
+            refreshUntakenNotice();
+            searchRecords(state.recordPage);
+            loadStats();
+        } catch (e) {
+            toast(e.message, true);
+        }
     }
 
     async function refreshUntakenNotice() {
@@ -905,6 +977,10 @@
             ((planPage && planPage.items) || []).forEach((p) => { planMap[p.id] = p; });
 
             const untaken = ((recPage && recPage.items) || []).filter((r) => r.take_result === "untaken");
+            const nowIds = new Set(untaken.map((r) => r.id));
+            // 之前是未服、现在不是了 -> 说明老人(或家属)已经确认服药, 家属端要跟着刷新
+            const confirmedIds = [..._untakenSeen.keys()].filter((id) => !nowIds.has(id));
+            const confirmedPlans = confirmedIds.map((id) => planMap[_untakenSeen.get(id)] || {});
 
             // 红点 = 今天未服次数
             const badge = $("#msgBadge");
@@ -913,7 +989,9 @@
 
             // 新出现的未服(或刚打开页面时已经有未服) -> 红色弹条提醒
             const fresh = untaken.filter((r) => !_untakenSeen.has(r.id));
-            untaken.forEach((r) => _untakenSeen.add(r.id));
+            untaken.forEach((r) => _untakenSeen.set(r.id, r.plan_id));
+            confirmedIds.forEach((id) => _untakenSeen.delete(id));
+
             if (fresh.length) {
                 if (_msgFirstLoad) {
                     toast(`⚠ 今日已有 ${untaken.length} 次未按时服药，请尽快联系老人`, true, 8000);
@@ -922,6 +1000,15 @@
                     const p = planMap[r.plan_id] || {};
                     toast(`⚠ 「${p.medicine_name || "用药计划"}」${String(p.take_time || "").slice(0, 5)} 未按时服药，请尽快联系老人`, true, 8000);
                 }
+            } else if (!_msgFirstLoad && confirmedIds.length) {
+                const p = confirmedPlans[confirmedPlans.length - 1];
+                toast(`✓ 「${p.medicine_name || "用药计划"}」已确认服药，今日未服已减少`, false, 5000);
+            }
+
+            // 老人确认后, 正在看"用药管理"的话立刻刷新记录表和统计, 不用手动切标签
+            if (confirmedIds.length && !$("#tab-medicine").classList.contains("hidden")) {
+                searchRecords(state.recordPage);
+                loadStats();
             }
             _msgFirstLoad = false;
 
@@ -934,6 +1021,7 @@
                         <div class="msg-title">⚠ 未按时服药</div>
                         <div class="msg-content">「${p.medicine_name || "用药计划#" + r.plan_id}」计划 ${String(p.take_time || "").slice(0, 5)} · ${r.remind_date || ""}</div>
                         <div class="msg-time">${r.record_time || ""} 记录</div>
+                        <button class="btn small" data-taken="${r.plan_id}" style="margin-top:6px">✓ 标记为已服</button>
                     </div>`;
                 }).join("")
                 : '<p class="hint">今天没有未服记录</p>';
@@ -946,6 +1034,10 @@
             refreshUntakenNotice();
         });
         $("#msgClose").addEventListener("click", () => $("#msgPanel").classList.add("hidden"));
+        $("#msgList").addEventListener("click", (ev) => {
+            const b = ev.target.closest("[data-taken]");
+            if (b) markTaken(b.dataset.taken);
+        });
         refreshUntakenNotice();
         _msgTimer = setInterval(refreshUntakenNotice, 30000);  // 30 秒轮询, 有新未服立刻提醒
     }
