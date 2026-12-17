@@ -1,17 +1,19 @@
 // ================== 全局配置 ==================
 const API_BASE = "";
 
-// 当前看板里的工单缓存，供独立编辑画面使用
 let ordersMap = {};
+let stateOrders = [];
+let elderMapCache = {};
+let alertMapCache = {};
 let _autoTimer = null;
 
-// ================== 登录态 UI ==================
+// ================== 登录态（仅 sessionStorage） ==================
 function getToken() {
-    return localStorage.getItem('token') || '';
+    return sessionStorage.getItem('token') || '';
 }
 
 function getUserId() {
-    return parseInt(localStorage.getItem('user_id') || '1', 10) || 1;
+    return parseInt(sessionStorage.getItem('user_id') || '1', 10) || 1;
 }
 
 function authHeaders() {
@@ -19,9 +21,25 @@ function authHeaders() {
     return token ? { 'Authorization': `Bearer ${token}` } : {};
 }
 
+function clearLegacyLocalStorage() {
+    [
+        'token', 'username', 'user_id', 'role',
+        'social_saved_username', 'social_saved_password'
+    ].forEach(k => localStorage.removeItem(k));
+}
+
+function clearAuthStorage() {
+    ['token', 'username', 'user_id', 'role'].forEach(k => {
+        sessionStorage.removeItem(k);
+        localStorage.removeItem(k);
+    });
+    localStorage.removeItem('social_saved_username');
+    localStorage.removeItem('social_saved_password');
+}
+
 function updateLoginUI() {
     const token = getToken();
-    const username = localStorage.getItem('username') || '社康医生';
+    const username = sessionStorage.getItem('username') || '社康医生';
     const loginLayer = document.getElementById('login-layer');
     const logoutBtn = document.getElementById('logoutBtn');
     const loginStatus = document.getElementById('loginStatus');
@@ -30,42 +48,43 @@ function updateLoginUI() {
         if (loginLayer) {
             loginLayer.classList.remove('d-flex');
             loginLayer.classList.add('d-none');
+            loginLayer.style.display = 'none';
         }
-        if (loginStatus) {
-            loginStatus.innerText = `${username} (已登录)`;
-        }
-        if (logoutBtn) {
-            logoutBtn.classList.remove('d-none');
-        }
+        if (loginStatus) loginStatus.innerText = `${username} (已登录)`;
+        if (logoutBtn) logoutBtn.classList.remove('d-none');
         return true;
     } else {
         if (loginLayer) {
             loginLayer.classList.remove('d-none');
             loginLayer.classList.add('d-flex');
+            loginLayer.style.display = 'flex';
         }
-        if (logoutBtn) {
-            logoutBtn.classList.add('d-none');
-        }
-        if (loginStatus) {
-            loginStatus.innerText = '未登录';
-        }
+        if (logoutBtn) logoutBtn.classList.add('d-none');
+        if (loginStatus) loginStatus.innerText = '未登录';
         return false;
     }
 }
 
 // ================== 初始化 ==================
 document.addEventListener("DOMContentLoaded", () => {
-    // 清理之前可能保存过的账号密码
-    localStorage.removeItem('social_saved_username');
-    localStorage.removeItem('social_saved_password');
+    clearLegacyLocalStorage();
 
-    // 登录/注册输入框强制清空，避免浏览器自动填入
-    const userInput = document.getElementById('login-username');
-    const pwdInput = document.getElementById('login-password');
-    if (userInput) userInput.value = '';
-    if (pwdInput) pwdInput.value = '';
+    const loginBox = document.getElementById('login-box');
+    const registerBox = document.getElementById('register-box');
+    if (loginBox) loginBox.classList.remove('d-none');
+    if (registerBox) registerBox.classList.add('d-none');
+
+    if (!getToken()) {
+        const userInput = document.getElementById('login-username');
+        const pwdInput = document.getElementById('login-password');
+        if (userInput) userInput.value = '';
+        if (pwdInput) pwdInput.value = '';
+    }
 
     toggleAuthMode('login');
+
+    const kw = document.getElementById('order-keyword');
+    if (kw) kw.addEventListener('input', applyOrderFilter);
 
     if (updateLoginUI()) {
         loadElders();
@@ -73,7 +92,38 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 });
 
-// 登录/注册表单切换
+// ================== 工具函数 ==================
+function fmtTime(v) {
+    if (!v) return '-';
+    return String(v).replace('T', ' ').slice(0, 19);
+}
+
+function alertTypeText(t) {
+    if (t === 'fall') return '跌倒';
+    if (t === 'sos') return '一键求助';
+    if (t === 'static') return '静止异常';
+    return t || '未知告警';
+}
+
+function orderPriority(order) {
+    const t = order._alert && order._alert.alert_type;
+    if (t === 'fall' || t === 'sos') {
+        return { text: '高优先级', cls: 'danger', cardCls: 'high' };
+    }
+    if (t === 'static') {
+        return { text: '中优先级', cls: 'warning', cardCls: 'mid' };
+    }
+    return { text: '普通', cls: 'secondary', cardCls: '' };
+}
+
+function getScreenshotUrl(alert) {
+    if (!alert) return '';
+    if (alert.screenshot_url) return alert.screenshot_url;
+    if (alert.screenshot_path) return `/static/${alert.screenshot_path}`;
+    return '';
+}
+
+// ================== 登录/注册 ==================
 function toggleAuthMode(mode) {
     const loginBox = document.getElementById('login-box');
     const registerBox = document.getElementById('register-box');
@@ -95,7 +145,6 @@ function toggleAuthMode(mode) {
     }
 }
 
-// 登录
 function doLogin() {
     const username = document.getElementById('login-username').value.trim();
     const password = document.getElementById('login-password').value.trim();
@@ -109,10 +158,13 @@ function doLogin() {
         .then(res => {
             if (res.data.code === 0) {
                 const data = res.data.data || {};
-                localStorage.setItem('token', data.token);
-                localStorage.setItem('username', data.username || username);
-                localStorage.setItem('user_id', data.user_id || 1);
-                localStorage.setItem('role', data.role || 'social');
+
+                sessionStorage.setItem('token', data.token);
+                sessionStorage.setItem('username', data.username || username);
+                sessionStorage.setItem('user_id', data.user_id || 1);
+                sessionStorage.setItem('role', data.role || 'social');
+
+                clearLegacyLocalStorage();
 
                 updateLoginUI();
                 alert("✅ 登录成功！");
@@ -128,7 +180,6 @@ function doLogin() {
         });
 }
 
-// 注册社康账号并自动登录
 function doRegister() {
     const username = document.getElementById('reg-username').value.trim();
     const password = document.getElementById('reg-password').value.trim();
@@ -139,19 +190,22 @@ function doRegister() {
         alert("请填写账号和密码！");
         return;
     }
+    if (username.length < 2) {
+        alert("登录账号至少 2 位");
+        return;
+    }
+    if (password.length < 6) {
+        alert("密码至少 6 位");
+        return;
+    }
 
-    const payload = {
-        username,
-        password,
-        role: 'social'
-    };
+    const payload = { username, password, role: 'social' };
     if (phone) payload.phone = phone;
 
     axios.post(`${API_BASE}/api/auth/register`, payload)
         .then(res => {
             if (res.data.code === 0) {
                 alert("✅ 注册成功，正在登录...");
-                localStorage.setItem('username', username);
                 document.getElementById('login-username').value = username;
                 document.getElementById('login-password').value = password;
                 toggleAuthMode('login');
@@ -167,18 +221,14 @@ function doRegister() {
         });
 }
 
-// 退出登录
 function logout() {
     if (confirm("确定要退出登录吗？")) {
-        localStorage.removeItem('token');
-        localStorage.removeItem('username');
-        localStorage.removeItem('user_id');
-        localStorage.removeItem('role');
+        clearAuthStorage();
         location.reload();
     }
 }
 
-// ================== 页面导航切换 ==================
+// ================== 页面导航 ==================
 function switchView(viewId) {
     document.querySelectorAll('.view-section').forEach(el => el.classList.add('d-none'));
     const target = document.getElementById(viewId);
@@ -189,7 +239,6 @@ function switchView(viewId) {
     if (viewId === 'view-dashboard') loadDashboard();
 }
 
-// 自动刷新：每 15 秒刷新当前可见页面
 function startAutoRefresh() {
     if (_autoTimer) return;
     _autoTimer = setInterval(() => {
@@ -204,7 +253,7 @@ function startAutoRefresh() {
 
 // ================== 1. 老人档案 ==================
 function loadElders() {
-    axios.get(`${API_BASE}/api/elder?page=1&size=50`)
+    axios.get(`${API_BASE}/api/elder?page=1&size=100`)
         .then(res => {
             const tbody = document.getElementById('elderTableBody');
             if (!tbody) return;
@@ -230,54 +279,158 @@ function loadElders() {
         .catch(err => console.error("加载老人失败", err));
 }
 
-// ================== 2. 工单看板 ==================
+// ================== 2. 工单看板（聚合老人+告警资料） ==================
 function loadOrders() {
-    axios.get(`${API_BASE}/api/work-order`)
-        .then(res => {
-            const orders = res.data.data || [];
+    const headers = authHeaders();
+
+    const pOrders = axios.get(`${API_BASE}/api/work-order`);
+    const pElders = axios.get(`${API_BASE}/api/elder?page=1&size=100`)
+        .catch(() => ({ data: { data: { items: [] } } }));
+    const pAlerts = axios.get(`${API_BASE}/api/alert?page=1&size=100`, { headers })
+        .catch(() => ({ data: { data: { items: [] } } }));
+
+    Promise.all([pOrders, pElders, pAlerts])
+        .then(([oRes, eRes, aRes]) => {
+            const orders = oRes.data.data || [];
+
+            const eData = eRes.data.data;
+            const elders = Array.isArray(eData) ? eData : (eData?.items || []);
+
+            const aData = aRes.data.data;
+            const alerts = Array.isArray(aData) ? aData : (aData?.items || []);
+
+            elderMapCache = {};
+            elders.forEach(e => elderMapCache[e.id] = e);
+
+            alertMapCache = {};
+            alerts.forEach(a => alertMapCache[a.id] = a);
+
+            stateOrders = orders.map(order => ({
+                ...order,
+                _elder: elderMapCache[order.elder_id] || null,
+                _alert: alertMapCache[order.alert_id] || null
+            }));
+
             ordersMap = {};
+            stateOrders.forEach(o => ordersMap[o.id] = o);
 
-            const pList = document.getElementById('order-pending');
-            const prList = document.getElementById('order-processing');
-            const aList = document.getElementById('order-archived');
-
-            if (!pList || !prList || !aList) return;
-            pList.innerHTML = '';
-            prList.innerHTML = '';
-            aList.innerHTML = '';
-
-            orders.forEach(order => {
-                ordersMap[order.id] = order;
-                const status = order.status || order.order_status;
-
-                let btnHtml = '';
-                if (status === 'pending') {
-                    btnHtml = `<button class="btn btn-sm btn-primary mt-2 w-100" onclick="openOrderEdit(${order.id})">接单/编辑处置</button>`;
-                } else if (status === 'processing') {
-                    btnHtml = `<button class="btn btn-sm btn-success mt-2 w-100" onclick="openOrderEdit(${order.id})">编辑处置/归档</button>`;
-                } else if (status === 'archived') {
-                    btnHtml = `
-                        <button class="btn btn-sm btn-outline-success mt-2 w-100" onclick="openOrderEdit(${order.id})">查看/编辑处置</button>
-                        <button class="btn btn-sm btn-danger mt-2 w-100" onclick="deleteOrder(${order.id})">🗑️ 删除记录</button>
-                    `;
-                }
-
-                const card = `
-                    <div class="order-card">
-                        <div class="fw-bold">工单 #${order.id}</div>
-                        <div class="small text-muted">老人ID: ${order.elder_id} | 告警ID: ${order.alert_id}</div>
-                        ${order.handler_id ? `<div class="small text-primary">处置人ID: ${order.handler_id}</div>` : ''}
-                        ${order.handle_content ? `<div class="small mt-1 text-success">处置: ${order.handle_content}</div>` : ''}
-                        ${btnHtml}
-                    </div>
-                `;
-
-                if (status === 'pending') pList.innerHTML += card;
-                else if (status === 'processing') prList.innerHTML += card;
-                else if (status === 'archived') aList.innerHTML += card;
-            });
+            applyOrderFilter();
         })
         .catch(err => console.error("加载工单失败", err));
+}
+
+function applyOrderFilter() {
+    const kwInput = document.getElementById('order-keyword');
+    const kw = (kwInput?.value || '').trim().toLowerCase();
+
+    let list = stateOrders || [];
+    if (kw) {
+        list = list.filter(o => {
+            const e = o._elder || {};
+            const a = o._alert || {};
+            const text = [
+                o.id,
+                o.elder_id,
+                o.alert_id,
+                e.elder_name,
+                e.phone,
+                e.address,
+                a.alert_type,
+                alertTypeText(a.alert_type),
+                o.handle_content,
+                o.handler_id
+            ].filter(v => v !== null && v !== undefined).join(' ').toLowerCase();
+
+            return text.includes(kw);
+        });
+    }
+
+    renderOrderBoard(list);
+}
+
+function renderOrderBoard(list) {
+    const pList = document.getElementById('order-pending');
+    const prList = document.getElementById('order-processing');
+    const aList = document.getElementById('order-archived');
+    if (!pList || !prList || !aList) return;
+
+    pList.innerHTML = '';
+    prList.innerHTML = '';
+    aList.innerHTML = '';
+
+    list.forEach(order => {
+        const status = order.status || order.order_status;
+        const card = buildOrderCard(order);
+
+        if (status === 'pending') pList.innerHTML += card;
+        else if (status === 'processing') prList.innerHTML += card;
+        else if (status === 'archived') aList.innerHTML += card;
+    });
+}
+
+function buildOrderCard(order) {
+    const status = order.status || order.order_status;
+    const elder = order._elder || {};
+    const alert = order._alert || {};
+    const prio = orderPriority(order);
+
+    const genderStr = elder.gender === 1 ? '男' : (elder.gender === 2 ? '女' : '');
+    const elderName = elder.elder_name || ('老人ID ' + order.elder_id);
+    const ageStr = elder.age ? `，${elder.age}岁` : '';
+    const elderLine = `${elderName}${genderStr ? `（${genderStr}${ageStr}）` : ''}`;
+
+    const typeStr = alertTypeText(alert.alert_type);
+    const timeStr = fmtTime(alert.create_time || order.create_time);
+    const shotUrl = getScreenshotUrl(alert);
+
+    let btnHtml = '';
+    if (status === 'pending') {
+        btnHtml = `<button class="btn btn-sm btn-primary mt-2 w-100" onclick="openOrderEdit(${order.id})">接单/编辑处置</button>`;
+    } else if (status === 'processing') {
+        btnHtml = `<button class="btn btn-sm btn-success mt-2 w-100" onclick="openOrderEdit(${order.id})">编辑处置/归档</button>`;
+    } else if (status === 'archived') {
+        btnHtml = `
+            <button class="btn btn-sm btn-outline-success mt-2 w-100" onclick="openOrderEdit(${order.id})">查看/编辑处置</button>
+            <button class="btn btn-sm btn-danger mt-2 w-100" onclick="deleteOrder(${order.id})">🗑️ 删除记录</button>
+        `;
+    }
+
+    const phoneHtml = elder.phone
+        ? `<div class="info-row">📞 <a href="tel:${elder.phone}">${elder.phone}</a></div>`
+        : '';
+
+    const addressHtml = elder.address
+        ? `<div class="info-row">📍 ${elder.address}</div>`
+        : '';
+
+    const contactHtml = (elder.emergency_contact_name || elder.emergency_contact_phone)
+        ? `<div class="info-row">🆘 紧急联系人：${elder.emergency_contact_name || '-'} ${elder.emergency_contact_phone || ''}</div>`
+        : '';
+
+    const shotHtml = shotUrl
+        ? `<img class="order-thumb" src="${shotUrl}" onclick="window.open('${shotUrl}','_blank')" alt="AI抓拍">`
+        : '';
+
+    return `
+        <div class="order-card ${prio.cardCls}">
+            <div class="d-flex justify-content-between align-items-center">
+                <div class="fw-bold">工单 #${order.id}</div>
+                <span class="badge bg-${prio.cls} priority-badge">${prio.text}</span>
+            </div>
+
+            <div class="info-row">👴 ${elderLine}</div>
+            ${phoneHtml}
+            ${addressHtml}
+            ${contactHtml}
+            <div class="info-row">🚨 ${typeStr} · ${timeStr}</div>
+
+            ${order.handler_id ? `<div class="info-row">👨‍⚕️ 处置人ID：${order.handler_id}</div>` : ''}
+            ${order.handle_content ? `<div class="info-row text-success">📝 处置：${order.handle_content}</div>` : ''}
+
+            ${shotHtml}
+            ${btnHtml}
+        </div>
+    `;
 }
 
 // ================== 独立工单编辑画面 ==================
@@ -289,27 +442,24 @@ function openOrderEdit(orderId) {
     }
 
     const status = order.status || order.order_status;
+    const elder = order._elder || {};
+    const alert = order._alert || {};
+    const prio = orderPriority(order);
 
     document.getElementById('edit-order-id').innerText = order.id;
     document.getElementById('edit-elder-id').innerText = order.elder_id;
     document.getElementById('edit-alert-id').innerText = order.alert_id ?? '无';
     document.getElementById('edit-order-status').innerText = status;
 
-    // 处置人默认用当前登录账号 ID
-    document.getElementById('edit-handler-id').value =
-        order.handler_id || getUserId();
+    document.getElementById('edit-handler-id').value = order.handler_id || getUserId();
+    document.getElementById('edit-handle-content').value = order.handle_content || '';
 
-    document.getElementById('edit-handle-content').value =
-        order.handle_content || '';
-
-    // 默认当前时间（datetime-local 需要 YYYY-MM-DDTHH:mm）
     const now = new Date();
     now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
     const localISO = now.toISOString().slice(0, 16);
     const timeInput = document.getElementById('edit-handle-time');
     if (timeInput) timeInput.value = localISO;
 
-    // 不同状态控制按钮
     const assignBtn = document.getElementById('edit-assign-btn');
     const submitBtn = document.getElementById('edit-submit-btn');
 
@@ -318,11 +468,48 @@ function openOrderEdit(orderId) {
         else assignBtn.classList.add('d-none');
     }
     if (submitBtn) {
-        if (status === 'archived') {
-            submitBtn.innerText = '保存修改';
-        } else {
-            submitBtn.innerText = '保存处置并归档';
-        }
+        submitBtn.innerText = status === 'archived' ? '保存修改' : '保存处置并归档';
+    }
+
+    // 填充左侧老人/告警信息
+    const panel = document.getElementById('edit-elder-panel');
+    if (panel) {
+        const genderStr = elder.gender === 1 ? '男' : (elder.gender === 2 ? '女' : '未填');
+        const elderName = elder.elder_name || ('老人ID ' + order.elder_id);
+        const typeStr = alertTypeText(alert.alert_type);
+        const shotUrl = getScreenshotUrl(alert);
+
+        panel.innerHTML = `
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="mb-0">👴 老人与告警信息</h5>
+                <span class="badge bg-${prio.cls}">${prio.text}</span>
+            </div>
+
+            <div class="info-row"><strong>老人：</strong>${elderName}</div>
+            <div class="info-row"><strong>性别：</strong>${genderStr}</div>
+            <div class="info-row"><strong>年龄：</strong>${elder.age || '未填'}</div>
+            <div class="info-row"><strong>电话：</strong>${
+                elder.phone ? `<a href="tel:${elder.phone}">${elder.phone}</a>` : '未填写'
+            }</div>
+            <div class="info-row"><strong>住址：</strong>${elder.address || '未填写'}</div>
+            <div class="info-row"><strong>紧急联系人：</strong>${
+                elder.emergency_contact_name || '-'
+            } ${elder.emergency_contact_phone || ''}</div>
+
+            <hr>
+            <div class="info-row"><strong>告警类型：</strong>${typeStr}</div>
+            <div class="info-row"><strong>告警时间：</strong>${fmtTime(alert.create_time || order.create_time)}</div>
+            <div class="info-row"><strong>告警状态：</strong>${alert.is_handled ? '已处置' : '未处置'}</div>
+            <div class="info-row"><strong>设备ID：</strong>${alert.device_id || '-'}</div>
+
+            ${shotUrl ? `
+                <div class="mt-3">
+                    <div class="info-row fw-bold">📸 AI 抓拍：</div>
+                    <img class="edit-shot" src="${shotUrl}"
+                         onclick="window.open('${shotUrl}','_blank')" alt="AI抓拍">
+                </div>
+            ` : '<div class="info-row mt-3">📸 暂无 AI 抓拍</div>'}
+        `;
     }
 
     document.querySelectorAll('.view-section').forEach(el => el.classList.add('d-none'));
@@ -334,7 +521,6 @@ function cancelOrderEdit() {
     switchView('view-order');
 }
 
-// 仅接单
 function submitAssignOnly() {
     const orderId = document.getElementById('edit-order-id').innerText;
     const handlerId = parseInt(document.getElementById('edit-handler-id').value, 10) || getUserId();
@@ -350,11 +536,10 @@ function submitAssignOnly() {
         })
         .catch(err => {
             console.error(err);
-            alert("接单失败，请检查后端接口或 Token");
+            alert("接单失败，请检查后端接口或登录是否过期");
         });
 }
 
-// 保存处置并归档
 function submitOrderEdit() {
     const orderId = document.getElementById('edit-order-id').innerText;
     const handlerId = parseInt(document.getElementById('edit-handler-id').value, 10) || getUserId();
@@ -366,16 +551,13 @@ function submitOrderEdit() {
         return;
     }
 
-    // datetime-local 转 ISO 字符串发给后端
     const handleTime = handleTimeVal ? new Date(handleTimeVal).toISOString() : new Date().toISOString();
-
     const headers = authHeaders();
     const order = ordersMap[orderId];
     const status = order ? (order.status || order.order_status) : '';
 
     let chain = Promise.resolve();
 
-    // 待派单：先接单
     if (status === 'pending') {
         chain = chain.then(() =>
             axios.post(
@@ -387,7 +569,6 @@ function submitOrderEdit() {
     }
 
     chain
-        // 提交处置人、处置时间、处置记录
         .then(() =>
             axios.post(
                 `${API_BASE}/api/work-order/${orderId}/handle`,
@@ -399,7 +580,6 @@ function submitOrderEdit() {
                 { headers }
             )
         )
-        // 再归档（如果还没归档）
         .then(() => {
             if (status !== 'archived') {
                 return axios.post(
@@ -416,12 +596,11 @@ function submitOrderEdit() {
         })
         .catch(err => {
             console.error(err);
-            const msg = err.response?.data?.msg || '保存失败，请检查后端 HandleReq 是否已支持 handler_id / handle_time';
+            const msg = err.response?.data?.msg || '保存失败，请检查后端 HandleReq 是否支持 handler_id / handle_time';
             alert(msg);
         });
 }
 
-// 删除工单
 function deleteOrder(orderId) {
     if (!confirm(`确定要彻底删除工单 #${orderId} 吗？删除后不可恢复！`)) return;
 
@@ -478,11 +657,11 @@ function renderDashboard(alerts, streamBox, myChart) {
     } else {
         alerts.slice(0, 10).forEach(alert => {
             const isFall = alert.alert_type === 'fall';
-            const typeStr = isFall ? '跌倒' : (alert.alert_type === 'sos' ? '求助' : '静止');
+            const typeStr = alertTypeText(alert.alert_type);
             const color = isFall ? 'danger' : (alert.alert_type === 'sos' ? 'warning' : 'info');
-            const timeStr = alert.create_time ? alert.create_time.replace('T', ' ').substring(0, 19) : '刚刚';
+            const timeStr = fmtTime(alert.create_time);
 
-            const shotUrl = alert.screenshot_url || (alert.screenshot_path ? `/static/${alert.screenshot_path}` : '');
+            const shotUrl = getScreenshotUrl(alert);
             const imgBtn = shotUrl
                 ? `<a href="${shotUrl}" target="_blank" class="btn btn-sm btn-outline-dark mt-2">📸 查看AI抓拍</a>`
                 : '';
@@ -498,7 +677,7 @@ function renderDashboard(alerts, streamBox, myChart) {
                         状态: ${alert.is_handled == 1 ? '<span class="text-success">已处置</span>' : '<span class="text-danger">未处置</span>'}
                     </div>
                     ${alert.handled_by ? `<div class="small">处置人ID: ${alert.handled_by}</div>` : ''}
-                    ${alert.handle_time ? `<div class="small">处置时间: ${alert.handle_time.replace('T', ' ').substring(0, 19)}</div>` : ''}
+                    ${alert.handle_time ? `<div class="small">处置时间: ${fmtTime(alert.handle_time)}</div>` : ''}
                     ${imgBtn}
                 </div>
             `;

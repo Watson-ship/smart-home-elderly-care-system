@@ -69,9 +69,15 @@
 
             <!-- 2. 工单看板 -->
             <div id="view-order" class="view-section d-none">
-                <div class="d-flex justify-content-between mb-3">
-                    <h3>社康工单看板</h3>
-                    <button class="btn btn-success" onclick="loadOrders()">🔄 刷新工单</button>
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                    <h3 class="mb-0">社康工单看板</h3>
+                    <div class="d-flex gap-2">
+                        <input id="order-keyword"
+                               class="form-control"
+                               style="width: 280px;"
+                               placeholder="搜索老人姓名/电话/告警类型">
+                        <button class="btn btn-success" onclick="loadOrders()">🔄 刷新工单</button>
+                    </div>
                 </div>
 
                 <div class="row g-3">
@@ -103,37 +109,49 @@
                     <button class="btn btn-secondary" onclick="cancelOrderEdit()">← 返回看板</button>
                 </div>
 
-                <div class="card shadow-sm p-4" style="max-width: 720px;">
-                    <div class="mb-3 text-muted">
-                        工单 #<span id="edit-order-id"></span> |
-                        老人ID: <span id="edit-elder-id"></span> |
-                        告警ID: <span id="edit-alert-id"></span> |
-                        当前状态: <span id="edit-order-status"></span>
+                <div class="row g-3">
+                    <!-- 左侧：老人与告警资料 -->
+                    <div class="col-lg-5">
+                        <div class="card shadow-sm p-3" id="edit-elder-panel">
+                            <!-- JS 动态填充 -->
+                        </div>
                     </div>
 
-                    <div class="mb-3">
-                        <label class="form-label fw-bold">处置人（社康医生ID）</label>
-                        <input type="number" id="edit-handler-id" class="form-control">
-                    </div>
+                    <!-- 右侧：处置表单 -->
+                    <div class="col-lg-7">
+                        <div class="card shadow-sm p-4">
+                            <div class="mb-3 text-muted">
+                                工单 #<span id="edit-order-id"></span> |
+                                老人ID: <span id="edit-elder-id"></span> |
+                                告警ID: <span id="edit-alert-id"></span> |
+                                当前状态: <span id="edit-order-status"></span>
+                            </div>
 
-                    <div class="mb-3">
-                        <label class="form-label fw-bold">处置时间</label>
-                        <input type="datetime-local" id="edit-handle-time" class="form-control">
-                    </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">处置人（社康医生ID）</label>
+                                <input type="number" id="edit-handler-id" class="form-control">
+                            </div>
 
-                    <div class="mb-3">
-                        <label class="form-label fw-bold">处置记录</label>
-                        <textarea id="edit-handle-content" class="form-control" rows="4"
-                                  placeholder="请输入上门处置结果或备注"></textarea>
-                    </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">处置时间</label>
+                                <input type="datetime-local" id="edit-handle-time" class="form-control">
+                            </div>
 
-                    <div class="d-flex gap-2">
-                        <button id="edit-assign-btn" class="btn btn-primary d-none"
-                                onclick="submitAssignOnly()">仅接单</button>
-                        <button id="edit-submit-btn" class="btn btn-success"
-                                onclick="submitOrderEdit()">保存处置并归档</button>
-                        <button class="btn btn-outline-secondary"
-                                onclick="cancelOrderEdit()">取消</button>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">处置记录</label>
+                                <textarea id="edit-handle-content" class="form-control" rows="4"
+                                          placeholder="请输入上门处置结果或备注"></textarea>
+                            </div>
+
+                            <div class="d-flex gap-2">
+                                <button id="edit-assign-btn" class="btn btn-primary d-none"
+                                        onclick="submitAssignOnly()">仅接单</button>
+                                <button id="edit-submit-btn" class="btn btn-success"
+                                        onclick="submitOrderEdit()">保存处置并归档</button>
+                                <button class="btn btn-outline-secondary"
+                                        onclick="cancelOrderEdit()">取消</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -167,9 +185,8 @@
         </div>
     </div>
 
-    <!-- ================= 新版登录/注册遮罩层（不自动填入） ================= -->
+    <!-- ================= 登录/注册遮罩层 ================= -->
     <div id="login-layer" class="auth-overlay d-flex">
-
         <div class="auth-card">
             <!-- 左侧品牌区 -->
             <div class="auth-side">
@@ -190,7 +207,6 @@
 
             <!-- 右侧表单区 -->
             <div class="auth-main">
-
                 <div class="auth-tabs">
                     <button id="tab-login" class="auth-tab active" type="button"
                             onclick="toggleAuthMode('login')">登录</button>
@@ -278,10 +294,8 @@
                         </div>
                     </form>
                 </div>
-
             </div>
         </div>
-
     </div>
 
     <script src="app.js"></script>
