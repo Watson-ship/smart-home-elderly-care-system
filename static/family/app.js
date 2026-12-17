@@ -196,6 +196,7 @@
         state.user = null;
         state.elder = null;
         state.elderToken = "";
+        state.tab = "";
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(USER_KEY);
         localStorage.removeItem(ELDER_KEY);
@@ -206,6 +207,7 @@
         $("#msgPanel").classList.add("hidden");
         $("#app").classList.add("hidden");
         $("#loginMask").style.display = "flex";
+        lockAutofill();
         if (expired) toast("登录已过期，请重新登录", true);
     }
 
@@ -216,12 +218,38 @@
         $("#whoami").textContent = `角色: ${u.role || "-"}　${elderText}`;
     }
 
+    // 登录后从数据库恢复绑定关系: 之前绑定过老人, 重新登录不需要再次验证
+    async function restoreElder() {
+        if (!state.token) return;
+        try {
+            const data = await api("/api/family/elder");
+            if (data && data.elder_id) {
+                state.elder = {
+                    elder_id: data.elder_id,
+                    username: data.elder_username,
+                    elder_name: data.elder_name,
+                };
+                localStorage.setItem(ELDER_KEY, JSON.stringify(state.elder));
+            } else {
+                state.elder = null;
+                localStorage.removeItem(ELDER_KEY);
+            }
+        } catch (e) {
+            return; // 非家属账号或接口不可用时保持本地状态
+        }
+        renderWhoami();
+        renderElderBind();
+        refreshUntakenNotice();
+        if (state.tab) switchTab(state.tab);
+    }
+
     function enterApp() {
         $("#loginMask").style.display = "none";
         $("#app").classList.remove("hidden");
         renderWhoami();
         switchTab("video");
         refreshUntakenNotice();
+        restoreElder();
     }
 
     /* ---------------- 标签切换 ---------------- */
@@ -245,6 +273,7 @@
     }
 
     function switchTab(name) {
+        state.tab = name;
         ["video", "alert", "medicine", "bind"].forEach((t) => {
             $("#tab-" + t).classList.toggle("hidden", t !== name);
         });
@@ -757,28 +786,14 @@
 
         $("#elderBindBtn").disabled = true;
         try {
-            const res = await fetch("/api/auth/login", {
+            // 绑定关系写库(user.elder_id), 退出后重新登录也不需再验证
+            const data = await api("/api/family/elder", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ username, password })
+                body: { elder_username: username, elder_password: password },
             });
-            const body = await res.json().catch(() => null);
-            if (!res.ok) {
-                out.textContent = "验证失败：" + ((body && (body.msg || body.detail)) || ("HTTP " + res.status));
-                return;
-            }
-            const data = body.data;
-            if (data.role !== "elder") {
-                out.textContent = `账号 ${username} 不是老人账号（当前角色 ${data.role}）`;
-                return;
-            }
-            if (!data.elder_id) {
-                out.textContent = "该老人账号没有关联老人档案，无法绑定";
-                return;
-            }
 
-            state.elderToken = data.token;
-            state.elder = { elder_id: data.elder_id, username: username };
+            state.elderToken = data.elder_token || "";
+            state.elder = { elder_id: data.elder_id, username: data.elder_username || username };
             localStorage.setItem(ELDER_TOKEN_KEY, state.elderToken);
             localStorage.setItem(ELDER_KEY, JSON.stringify(state.elder));
 
@@ -797,7 +812,13 @@
         }
     }
 
-    function clearElder() {
+    async function clearElder() {
+        try {
+            await api("/api/family/elder", { method: "DELETE" });
+        } catch (e) {
+            toast(e.message, true);
+            return;
+        }
         state.elder = null;
         state.elderToken = "";
         localStorage.removeItem(ELDER_KEY);
@@ -1002,9 +1023,46 @@
         _msgTimer = setInterval(refreshUntakenNotice, 30000);  // 30 秒轮询, 有新未服立刻提醒
     }
 
+    /* ---------------- 禁止浏览器自动填充账号密码 ---------------- */
+    // Chrome/Edge 会无视 autocomplete=off 直接填已保存的账号密码。
+    // 这里把输入框初始设为 readonly(自动填充会跳过), 用户点击后才解锁, 保证每次打开都是空白。
+    const AUTOFILL_IDS = ["loginUsername", "loginPassword", "regUsername", "regPassword",
+                          "elderUsername", "elderPassword"];
+
+    function lockAutofill() {
+        AUTOFILL_IDS.forEach((id) => {
+            const el = $("#" + id);
+            if (!el) return;
+            el.value = "";
+            el.dataset.touched = "";
+            el.setAttribute("readonly", "readonly");
+            if (!el.dataset.unlockBound) {
+                el.dataset.unlockBound = "1";
+                // 点击/触摸/聚焦/按键 任一动作都先解锁, 避免 readonly 挡住正常输入
+                ["pointerdown", "mousedown", "touchstart", "focus", "keydown"].forEach((ev) => {
+                    el.addEventListener(ev, () => {
+                        el.removeAttribute("readonly");
+                        el.dataset.touched = "1";
+                    });
+                });
+            }
+        });
+        // 有些浏览器在 load 之后才自动填充, 再兜一次(只清没动过的框, 不影响正在输入)
+        setTimeout(() => {
+            AUTOFILL_IDS.forEach((id) => {
+                const el = $("#" + id);
+                if (el && !el.dataset.touched) {
+                    el.value = "";
+                    el.setAttribute("readonly", "readonly");
+                }
+            });
+        }, 500);
+    }
+
     /* ---------------- 启动 ---------------- */
 
     function boot() {
+        lockAutofill();
         $("#loginBtn").addEventListener("click", doLogin);
         $("#registerBtn").addEventListener("click", doRegister);
         $("#toRegister").addEventListener("click", () => {

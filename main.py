@@ -127,6 +127,7 @@ from domains.device.routes import router as device_router
 from domains.alert.routes import router as alert_router
 from domains.medicine.routes import router as medicine_router
 from domains.work_order.routes import router as work_order_router
+from domains.family.routes import router as family_router
 
 app.include_router(auth_router)
 app.include_router(elder_router)
@@ -134,6 +135,7 @@ app.include_router(device_router)
 app.include_router(alert_router)
 app.include_router(medicine_router)
 app.include_router(work_order_router)
+app.include_router(family_router)
 
 
 # ---- 根路径: 直接访问 http://localhost:5000/ 时给个导航, 而不是 404 ----
