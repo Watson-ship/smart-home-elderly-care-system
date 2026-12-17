@@ -33,10 +33,10 @@
         <h2>家属端登录</h2>
         <p class="sub">居家老人监测系统 · Person B</p>
         <label class="field">账号
-            <input id="loginUsername" type="text" placeholder="如 fam_zhang" autocomplete="username">
+            <input id="loginUsername" type="text" autocomplete="username">
         </label>
         <label class="field">密码
-            <input id="loginPassword" type="password" placeholder="默认 123456" autocomplete="current-password">
+            <input id="loginPassword" type="password" autocomplete="current-password">
         </label>
         <button class="btn primary" id="loginBtn">登录</button>
         <div class="err" id="loginErr"></div>
@@ -49,10 +49,10 @@
         <h2>注册家属账号</h2>
         <p class="sub">只需设置家属自己的登录账号和密码</p>
         <label class="field">登录账号
-            <input id="regUsername" type="text" placeholder="2~50 位，如 fam_li">
+            <input id="regUsername" type="text" autocomplete="off">
         </label>
         <label class="field">登录密码
-            <input id="regPassword" type="password" placeholder="6~64 位">
+            <input id="regPassword" type="password" autocomplete="new-password">
         </label>
         <button class="btn primary" id="registerBtn">注册</button>
         <div class="err" id="registerErr"></div>
@@ -245,9 +245,13 @@
                     <p class="hint" style="margin-bottom:12px">
                         输入老人的登录账号和密码，验证通过后才能为该老人绑定摄像头。
                     </p>
-                    <div class="row" style="margin-bottom:10px">
-                        <input id="elderUsername" placeholder="老人账号，如 elder_zhang" style="flex:1;min-width:200px">
-                        <input id="elderPassword" type="password" placeholder="老人密码" style="flex:1;min-width:160px">
+                    <div class="row" style="margin-bottom:10px;align-items:flex-end">
+                        <label class="field" style="margin:0;flex:1;min-width:200px">老人账号
+                            <input id="elderUsername" autocomplete="off">
+                        </label>
+                        <label class="field" style="margin:0;flex:1;min-width:160px">老人密码
+                            <input id="elderPassword" type="password" autocomplete="new-password">
+                        </label>
                         <button class="btn primary" id="elderBindBtn">验证并绑定</button>
                         <button class="btn hidden" id="elderUnbindBtn">解除绑定</button>
                     </div>
