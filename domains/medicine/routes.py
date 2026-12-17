@@ -4,6 +4,8 @@
 - DELETE /api/medicine/plans/{id}     家属删除用药计划（先删该计划的服药记录）
 - GET    /api/medicine/plans          查看用药计划列表（分页 + 状态筛选）
 - POST   /api/medicine/record         老人确认已服/未服
+- PUT    /api/medicine/record/{id}    修改某条服药记录状态(历史日期也可改成已服)
+- DELETE /api/medicine/record/{id}    删除服药记录
 - GET    /api/medicine/record         查看服药记录（分页 + 日期区间筛选）
 - GET    /api/medicine/records/stats  近 N 天按时服药率统计
 """
@@ -16,10 +18,11 @@ from db.session import get_db, get_current_user
 from models import MedicinePlan, MedicineRecord
 from schemas.common_schema import BaseResp, ok
 from .service import (get_medicine_plan_page, create_medicine_plan, update_medicine_plan,
-                      delete_medicine_plan, create_medicine_record, get_medicine_record_page,
-                      get_medicine_stats)
+                      delete_medicine_plan, create_medicine_record, delete_medicine_record,
+                      update_medicine_record, get_medicine_record_page, get_medicine_stats)
 from .schema import (MedicinePlanSchema, MedicinePlanCreate, MedicinePlanUpdate, MedicineRecordCreate,
-                     MedicineRecordSchema, MedicinePlanPage, MedicineRecordPage, MedicineStatsResp)
+                     MedicineRecordUpdate, MedicineRecordSchema, MedicinePlanPage, MedicineRecordPage,
+                     MedicineStatsResp)
 
 router = APIRouter(prefix="/api/medicine", tags=["用药"])
 
@@ -103,6 +106,42 @@ def create_record(
     elder_id = current_user.elder_id
     data = create_medicine_record(db, record_in, elder_id)
     return ok(data=data)
+
+
+@router.delete("/record/{record_id}", response_model=BaseResp, summary="删除服药记录(纠错)")
+def delete_record(
+    record_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    # 老人本人或家属都可以删错记的记录, 只能删自己绑定老人的
+    if current_user.role not in ("elder", "family"):
+        raise HTTPException(status_code=403, detail="仅老人本人或家属可以删除服药记录")
+    if not current_user.elder_id:
+        raise HTTPException(status_code=400, detail="当前账号未绑定老人，无法删除服药记录")
+    delete_medicine_record(db, record_id, current_user.elder_id)
+    return ok(msg="已删除")
+
+
+@router.put("/record/{record_id}", response_model=BaseResp[MedicineRecordSchema],
+            summary="修改服药记录状态(未服 -> 已服, 支持历史日期)")
+def update_record(
+    record_id: int,
+    record_in: MedicineRecordUpdate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """按记录 id 改状态, 不受"今天"限制。
+
+    POST /record 只认 plan_id + 今天, 所以历史日期的未服记录用它是改不了的,
+    这里专门补这个缺口(家属端"标记为已服"按钮走这里)。
+    """
+    if current_user.role not in ("elder", "family"):
+        raise HTTPException(status_code=403, detail="仅老人本人或家属可以修改服药记录")
+    if not current_user.elder_id:
+        raise HTTPException(status_code=400, detail="当前账号未绑定老人，无法修改服药记录")
+    data = update_medicine_record(db, record_id, current_user.elder_id, record_in.take_result)
+    return ok(data=data, msg="已更新")
 
 
 @router.post(

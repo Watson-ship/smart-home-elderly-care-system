@@ -222,6 +222,55 @@ def create_medicine_record(db: Session, record_in: MedicineRecordCreate, elder_i
     return MedicineRecordSchema(**d)
 
 
+def delete_medicine_record(db: Session, record_id: int, elder_id: int) -> None:
+    """删除一条服药记录(纠错用)。
+
+    只能删自己名下老人的记录; 删除后按时服药率会重新计算。
+    """
+    item = (
+        db.query(MedicineRecord)
+        .filter(MedicineRecord.id == record_id, MedicineRecord.elder_id == elder_id)
+        .first()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="服药记录不存在或不属于当前老人")
+    db.delete(item)
+    db.commit()
+
+
+def update_medicine_record(db: Session, record_id: int, elder_id: int, take_result: str):
+    """按记录 id 修改一条服药记录的状态(已服/未服)。
+
+    与 create_medicine_record 的区别: 那个只处理"今天 + plan_id",
+    历史日期的未服记录只能按记录 id 改, 家属端"标记为已服"就走这里。
+
+    记录归属必须校验(elder_id 不匹配一律 404), 改状态的同时把 record_time
+    更新为本次操作时间, 表示这是事后补记的时刻。
+    """
+    item = (
+        db.query(MedicineRecord)
+        .filter(MedicineRecord.id == record_id, MedicineRecord.elder_id == elder_id)
+        .first()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="服药记录不存在或不属于当前老人")
+
+    item.take_result = take_result
+    item.record_time = datetime.now()
+    db.commit()
+    db.refresh(item)
+
+    d = {
+        "id": item.id,
+        "plan_id": item.plan_id,
+        "elder_id": item.elder_id,
+        "remind_date": item.remind_date.strftime("%Y-%m-%d") if item.remind_date else None,
+        "take_result": item.take_result,
+        "record_time": item.record_time.strftime("%Y-%m-%d %H:%M:%S") if item.record_time else None
+    }
+    return MedicineRecordSchema(**d)
+
+
 def get_medicine_record_page(db: Session, elder_id: int, page: int = 1, size: int = 20,
                              start_date: date | None = None,
                              end_date: date | None = None):

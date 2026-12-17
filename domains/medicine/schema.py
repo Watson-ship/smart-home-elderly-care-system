@@ -13,6 +13,10 @@ class MedicineRecordCreate(BaseModel):
     plan_id: int = Field(gt=0, description="用药计划ID")
     take_result: Literal["taken", "untaken"] = Field(description="taken已服 / untaken未服")
 
+class MedicineRecordUpdate(BaseModel):
+    take_result: Literal["taken", "untaken"] = Field(description="taken已服 / untaken未服")
+
+
 class MedicineRecordSchema(BaseModel):
     id: int
     plan_id: int
