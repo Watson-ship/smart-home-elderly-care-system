@@ -742,6 +742,9 @@
         if (bound) {
             out.textContent = `已绑定老人：${state.elder.username}（ID ${state.elder.elder_id}）`;
         } else {
+            // 未绑定: 每次进来都从空白开始, 不保留也不自动填充上次的老人账号
+            $("#elderUsername").value = "";
+            $("#elderPassword").value = "";
             out.textContent = "当前未绑定老人，请输入老人账号密码完成绑定";
         }
     }
@@ -779,6 +782,7 @@
             localStorage.setItem(ELDER_TOKEN_KEY, state.elderToken);
             localStorage.setItem(ELDER_KEY, JSON.stringify(state.elder));
 
+            $("#elderUsername").value = "";
             $("#elderPassword").value = "";
             toast("老人账号验证通过，已绑定");
             renderElderBind();
