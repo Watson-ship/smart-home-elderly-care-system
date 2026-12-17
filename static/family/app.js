@@ -201,20 +201,48 @@
         localStorage.removeItem(ELDER_KEY);
         localStorage.removeItem(ELDER_TOKEN_KEY);
         stopVideo();
+        $("#msgBadge").textContent = "";
+        $("#msgBadge").classList.add("hidden");
+        $("#msgPanel").classList.add("hidden");
         $("#app").classList.add("hidden");
         $("#loginMask").style.display = "flex";
         if (expired) toast("登录已过期，请重新登录", true);
     }
 
+    // 顶栏身份: 必须以「绑定管理」里验证过的老人为准, 未验证时不显示任何老人 ID
+    function renderWhoami() {
+        const u = state.user || {};
+        const elderText = state.elder ? `绑定老人 ID: ${state.elder.elder_id}` : "未绑定老人";
+        $("#whoami").textContent = `角色: ${u.role || "-"}　${elderText}`;
+    }
+
     function enterApp() {
         $("#loginMask").style.display = "none";
         $("#app").classList.remove("hidden");
-        const u = state.user || {};
-        $("#whoami").textContent = `角色: ${u.role || "-"}　绑定老人 ID: ${u.elder_id == null ? "未绑定" : u.elder_id}`;
+        renderWhoami();
         switchTab("video");
+        refreshUntakenNotice();
     }
 
     /* ---------------- 标签切换 ---------------- */
+
+    // 未绑定老人时, 告警/用药/视频都不查询、不展示该老人的任何数据
+    function guardElder(page) {
+        if (page === "alert") {
+            $("#alertBody").innerHTML = '<tr><td colspan="6" class="hint">请先在「绑定管理」验证老人账号后再查看</td></tr>';
+            $("#alertPageInfo").textContent = "-";
+        } else if (page === "medicine") {
+            $("#planBody").innerHTML = '<tr><td colspan="6" class="hint">请先在「绑定管理」验证老人账号后再查看</td></tr>';
+            $("#planPageInfo").textContent = "-";
+            $("#recordBody").innerHTML = '<tr><td colspan="6" class="hint">请先在「绑定管理」验证老人账号后再查看</td></tr>';
+            $("#recordPageInfo").textContent = "-";
+            $("#statsBars").innerHTML = "";
+            $("#statsText").textContent = "请先在「绑定管理」验证老人账号";
+        } else if (page === "video") {
+            $("#videoSn").innerHTML = '<option value="">请先绑定老人</option>';
+            stopVideo();
+        }
+    }
 
     function switchTab(name) {
         ["video", "alert", "medicine", "bind"].forEach((t) => {
@@ -225,9 +253,12 @@
         });
 
         if (name !== "video") stopVideo();
-        if (name === "video") loadVideoDevices();
-        if (name === "alert") loadAlerts(1);
-        if (name === "medicine") { loadPlans(1); loadStats(); searchRecords(1); }
+        if (name === "video") { if (!state.elder) guardElder("video"); else loadVideoDevices(); }
+        if (name === "alert") { if (!state.elder) guardElder("alert"); else loadAlerts(1); }
+        if (name === "medicine") {
+            if (!state.elder) guardElder("medicine");
+            else { loadPlans(1); loadStats(); searchRecords(1); }
+        }
         if (name === "bind") { renderElderBind(); loadDevices(); }
     }
 
@@ -264,6 +295,7 @@
     async function loadVideoDevices() {
         const sel = $("#videoSn");
         if (!sel) return;
+        if (!state.elder) { sel.innerHTML = '<option value="">请先绑定老人</option>'; return; }
         try {
             const data = await deviceApi("/api/device/list?bound=true");
             const items = Array.isArray(data) ? data : [];
@@ -750,6 +782,8 @@
             $("#elderPassword").value = "";
             toast("老人账号验证通过，已绑定");
             renderElderBind();
+            renderWhoami();
+            refreshUntakenNotice();
             loadDevices();
             loadVideoDevices();
         } catch (e) {
@@ -765,8 +799,11 @@
         localStorage.removeItem(ELDER_KEY);
         localStorage.removeItem(ELDER_TOKEN_KEY);
         renderElderBind();
+        renderWhoami();
+        refreshUntakenNotice();
         loadDevices();
-        loadVideoDevices();
+        guardElder("video");
+        $("#msgPanel").classList.add("hidden");
         toast("已解除老人绑定");
     }
 
@@ -895,6 +932,16 @@
 
     async function refreshUntakenNotice() {
         if (!state.token) return;
+        if (!state.elder) {
+            // 未绑定老人: 不查询服药记录, 也不显示任何老人信息/红点
+            const badge = $("#msgBadge");
+            badge.textContent = "";
+            badge.classList.add("hidden");
+            $("#msgList").innerHTML = '<p class="hint">请先在「绑定管理」验证老人账号</p>';
+            _untakenSeen = new Set();
+            _msgFirstLoad = true;
+            return;
+        }
         try {
             const todayStr = todayYMD();
             const [recPage, planPage] = await Promise.all([
@@ -942,6 +989,7 @@
 
     function initUntakenNotice() {
         $("#msgBtn").addEventListener("click", () => {
+            if (!state.elder) { toast("请先在「绑定管理」验证老人账号", true); return; }
             $("#msgPanel").classList.toggle("hidden");
             refreshUntakenNotice();
         });
